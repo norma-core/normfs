@@ -17,6 +17,153 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  linux-format:
+    name: Linux amd64 (rustfmt)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: rustfmt
+
+      # --check exits 1 when a file would change; anything else is a real error.
+      - name: Check formatting
+        run: cargo fmt --all --check > rustfmt.log 2>&1 || [ "$?" -eq 1 ]
+
+      - name: Report unformatted files
+        continue-on-error: true
+        run: |
+          # One "Diff in <file>:<line>:" line per hunk; keep the file names.
+          # `|| true`: grep exits 1 when nothing matches, and pipefail would
+          # otherwise fail a clean tree.
+          files=$(grep -E '^Diff in ' rustfmt.log | sed -E 's/^Diff in (.*) at line [0-9]+:$/\1/; s/^Diff in (.*):[0-9]+:$/\1/' | sort -u || true)
+          if [ -n "$files" ]; then
+            {
+              echo "### rustfmt"
+              echo
+              echo "$(echo "$files" | wc -l) files are not rustfmt-clean. \`cargo fmt --all\` fixes them:"
+              echo
+              echo '```'
+              echo "$files" | sed "s#^$GITHUB_WORKSPACE/##"
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          test -z "$files"
+
+  linux-clippy:
+    name: Linux amd64 (clippy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup protoc
+        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: linux-amd64-clippy
+
+      - name: Clippy
+        env:
+          CARGO_TERM_COLOR: never
+        run: cargo clippy --workspace --all-targets --locked > clippy.log 2>&1
+
+      - name: Report clippy findings
+        continue-on-error: true
+        run: |
+          # One diagnostic per "warning:" or "error:" line, minus rustc's own
+          # per-crate totals. `|| true`: grep exits 1 when nothing matches, and
+          # pipefail would otherwise fail a clean tree.
+          findings=$(grep -E '^(warning|error)' clippy.log | grep -v -E 'generated [0-9]+ warning|could not compile' | wc -l || true)
+          if [ "$findings" -gt 0 ]; then
+            echo "::group::clippy output"
+            cat clippy.log
+            echo "::endgroup::"
+            {
+              echo "### Clippy"
+              echo
+              echo "$findings findings, by lint:"
+              echo
+              echo '```'
+              grep -oE 'index\.html#[a-z_0-9]+|#\[warn\([a-z_0-9]+\)\]' clippy.log | sed -E 's/^index\.html#//; s/^#\[warn\((.*)\)\]/\1/' | sort | uniq -c | sort -rn
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          test "$findings" -eq 0
+
+  cargo-audit:
+    name: Dependency advisories (cargo audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_AUDIT_VERSION: 0.23.0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@1.99.0
+
+      # Built from source at a pinned version (crates.io verifies the sources).
+      # The binary is cached by version, so this only builds once per cache.
+      - name: Cache cargo-audit
+        id: cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ env.CARGO_AUDIT_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-audit
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --version ${{ env.CARGO_AUDIT_VERSION }} --locked
+
+      - name: Audit dependencies
+        run: |
+          status=0
+          cargo audit --json > audit.json || status=$?
+          if [ "$status" -ne 0 ]; then
+            # Database errors also exit 1, but do not produce a vulnerability report.
+            test "$status" -eq 1
+            jq -es 'length == 1 and .[0].vulnerabilities.found == true' audit.json >/dev/null
+          fi
+
+      - name: Report advisories
+        continue-on-error: true
+        # vulnerabilities is {count, list}. warnings is either an array or an
+        # object keyed by kind; `entries` normalises both.
+        run: |
+          jq -c '"warnings section keyed by: " + (.warnings | if type == "object" then (keys | join(", ")) else "an array" end)' audit.json
+          jq -r '
+            def entries:
+              if type == "array" then .
+              elif type == "object" and has("list") then .list
+              elif type == "object" then [ .[] | if type == "array" then .[] else . end ]
+              else []
+              end;
+            "### cargo audit",
+            "",
+            "Vulnerabilities: \(.vulnerabilities | entries | length)",
+            (.vulnerabilities | entries[] | "- \(.advisory.id) \(.package.name) \(.package.version), fixed in \(.versions.patched // [] | join(", "))"),
+            "",
+            "Warnings: \(.warnings | entries | length)",
+            (.warnings | entries[] | "- \(.advisory.id) \(.package.name) \(.package.version), \(.advisory.informational // "warning")")
+          ' audit.json | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$(jq '.vulnerabilities.count // (.vulnerabilities | if type == "array" then . else .list end | length)' audit.json)" -eq 0
+
   rust:
     name: cargo test --workspace
     runs-on: ubuntu-latest

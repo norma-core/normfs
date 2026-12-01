@@ -57,7 +57,7 @@ fn create_test_data(entry_size: usize, num_entries: usize) -> Bytes {
 fn create_store_file(crypto_ctx: &CryptoContext, config: &BenchConfig, wal_data: &Bytes) -> Bytes {
     // Step 1: Compress if needed
     let data_to_encrypt = if config.compression {
-        let compressed = zstd::encode_all(wal_data.as_ref(), 3).unwrap();
+        let compressed = normfs_store::zstd_compress_at(wal_data, 3).unwrap();
         Bytes::from(compressed)
     } else {
         wal_data.clone()
@@ -170,7 +170,7 @@ fn benchmark_extract(
 
     // Decompress if needed
     let wal_bytes = if store_header.is_compressed() {
-        Bytes::from(zstd::decode_all(wal_content_bytes.as_ref())?)
+        Bytes::from(normfs_store::zstd_decompress(&wal_content_bytes)?)
     } else {
         wal_content_bytes
     };

@@ -352,7 +352,7 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.4.12** — Active development, API may change before 1.0. The `dev` branch
+**v0.4.13** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
 
 Recent 0.4.x changes include:
