@@ -12,17 +12,17 @@ description = "Cryptographic primitives for NormFS (AES-256-GCM encryption, Ed25
 [dependencies]
 normfs-types = { version = "0.4.13", path = "../normfs-types" }
 uintn = { version = "0.4.13", path = "../uintn-rs" }
-bytes = "1"
-rand_chacha = { version = "0.3", default-features = false }
-rand_core = { version = "0.6", default-features = false }
-zeroize = { version = "1.8", default-features = false, features = ["derive"] }
-hkdf = { version = "0.12", default-features = false }
-sha2 = { version = "0.10", default-features = false }
-aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
-ed25519-dalek = { version = "2.1", default-features = false, features = ["std", "rand_core"] }
+bytes = "1.12.2"
+rand_chacha = { version = "0.10.0", default-features = false }
+rand_core = { version = "0.10.1", default-features = false }
+zeroize = { version = "1.9.2", default-features = false, features = ["derive"] }
+hkdf = { version = "0.13.0", default-features = false }
+sha2 = { version = "0.11.3", default-features = false }
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
 
 [build-dependencies]
-cc = "1"
+cc = "1.12.0"
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = "3.27.0"

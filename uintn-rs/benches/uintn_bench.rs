@@ -1,5 +1,6 @@
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use dashu_int::UBig;
+use std::hint::black_box;
 use uintn::UintN;
 
 fn bench_increment_uintn(c: &mut Criterion) {
