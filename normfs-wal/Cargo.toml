@@ -14,29 +14,29 @@ description = "Write-ahead log implementation for NormFS with crash recovery"
 fault-injection = ["normfs-fs/fault-injection"]
 
 [dependencies]
-log = "0.4"
-bytes = "1"
-uintn = { version = "0.4.12", path = "../uintn-rs" }
-normfs-types = { version = "0.4.12", path = "../normfs-types" }
-normfs-fs = { version = "0.4.12", path = "../normfs-fs" }
-tokio = { version = "1", features = ["full"] }
-xxhash-rust = { version = "0.8", features = ["xxh64"] }
-walkdir = "2"
+log = "0.4.35"
+bytes = "1.12.2"
+uintn = { version = "0.4.13", path = "../uintn-rs" }
+normfs-types = { version = "0.4.13", path = "../normfs-types" }
+normfs-fs = { version = "0.4.13", path = "../normfs-fs" }
+tokio = { version = "1.54.1", features = ["full"] }
+xxhash-rust = { version = "0.8.21", features = ["xxh64"] }
+walkdir = "2.5.1"
 
 [build-dependencies]
-cc = "1"
+cc = "1.12.0"
 
 [dev-dependencies]
 # xxh32 is a benchmark comparison only; the runtime dependency above stays at
 # xxh64, which is what the V0 read path uses.
-xxhash-rust = { version = "0.8", features = ["xxh32"] }
-tempfile = "3"
+xxhash-rust = { version = "0.8.21", features = ["xxh32"] }
+tempfile = "3.27.0"
 # The fault seam is in normfs-fs and this crate's own cfg(test) cannot reach
 # a dependency's feature; the dev-dependency can.
-normfs-fs = { version = "0.4.12", path = "../normfs-fs", features = ["fault-injection"] }
-criterion = "0.5"
+normfs-fs = { version = "0.4.13", path = "../normfs-fs", features = ["fault-injection"] }
+criterion = "0.8.2"
 env_logger = { workspace = true }
-rand = "0.8"
+rand = "0.10.4"
 
 # WAL benchmarks. Every case is fixed in code; see benches/common/mod.rs.
 [[bench]]

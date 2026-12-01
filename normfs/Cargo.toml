@@ -16,35 +16,35 @@ websocket = ["fastwebsockets", "hyper", "hyper-util", "http-body-util"]
 server-bin = ["clap", "env_logger"]
 
 [dependencies]
-uintn = { version = "0.4.12", path = "../uintn-rs" }
-normfs-types = { version = "0.4.12", path = "../normfs-types" }
-normfs-time = { version = "0.4.12", path = "../normfs-time" }
-normfs-wal = { version = "0.4.12", path = "../normfs-wal" }
-normfs-store = { version = "0.4.12", path = "../normfs-store" }
-normfs-cloud = { version = "0.4.12", path = "../normfs-cloud" }
-normfs-crypto = { version = "0.4.12", path = "../normfs-crypto" }
-normfs-fs = { version = "0.4.12", path = "../normfs-fs" }
+uintn = { version = "0.4.13", path = "../uintn-rs" }
+normfs-types = { version = "0.4.13", path = "../normfs-types" }
+normfs-time = { version = "0.4.13", path = "../normfs-time" }
+normfs-wal = { version = "0.4.13", path = "../normfs-wal" }
+normfs-store = { version = "0.4.13", path = "../normfs-store" }
+normfs-cloud = { version = "0.4.13", path = "../normfs-cloud" }
+normfs-crypto = { version = "0.4.13", path = "../normfs-crypto" }
+normfs-fs = { version = "0.4.13", path = "../normfs-fs" }
 tokio = { workspace = true }
 bytes = { workspace = true }
 prost = { workspace = true }
 log = { workspace = true }
-libc = "0.2"
-url = "2.5"
-globset = "0.4"
+libc = "0.2.191"
+url = "2.5.9"
+globset = "0.4.22"
 
 # Optional dependencies for binary
-clap = { version = "4", features = ["derive", "env"], optional = true }
+clap = { version = "4.6.10", features = ["derive", "env"], optional = true }
 env_logger = { workspace = true, optional = true }
 
 # Optional websocket dependencies
 fastwebsockets = { version = "0.10.0", optional = true, features = ["upgrade", "unstable-split"] }
-hyper = { version = "1.7.0", optional = true, features = ["http1", "server"] }
-hyper-util = { version = "0.1.6", optional = true, features = ["full"] }
-http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1.13.0", optional = true, features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", optional = true, features = ["full"] }
+http-body-util = { version = "0.1.5", optional = true }
 
 [dev-dependencies]
 # A dependency above already; repeated only to turn on the test seam.
-normfs-wal = { version = "0.4.12", path = "../normfs-wal", features = [
+normfs-wal = { version = "0.4.13", path = "../normfs-wal", features = [
     "fault-injection",
 ] }
 tempfile = { workspace = true }
@@ -52,11 +52,11 @@ tempfile = { workspace = true }
 normfs = { path = ".", features = ["websocket"] }
 env_logger = { workspace = true }
 criterion = { workspace = true, features = ["async_tokio"] }
-fastrand = "2.0"
+fastrand = "2.5.0"
 
 [build-dependencies]
-prost-build = "0.12"
-cc = "1"
+prost-build = "0.14.6"
+cc = "1.12.0"
 
 [[bench]]
 name = "latency_benchmark"

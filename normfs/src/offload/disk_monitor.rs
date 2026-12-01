@@ -460,6 +460,12 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 /// often catches anything else that touched the directory.
 const RESCAN_EVERY_TICKS: u64 = 60;
 
+#[derive(Clone)]
+struct EvictionHooks {
+    forget_range: Option<ForgetRange>,
+    events: EventSink,
+}
+
 struct QueueMonitor {
     fs: Fs,
     queue_id: QueueId,
@@ -473,8 +479,7 @@ struct QueueMonitor {
     /// The last eviction's `next`. Publication takes `store_bytes`' shared side, so
     /// cleanup starts here instead of walking the store for its oldest file.
     cursor: std::sync::Mutex<Option<UintN>>,
-    forget_range: Option<ForgetRange>,
-    events: EventSink,
+    hooks: EvictionHooks,
     /// The last block reported, so a queue stuck over its limit reports once
     /// per reason rather than on every check.
     blocked: std::sync::Mutex<Option<EvictionBlock>>,
@@ -494,9 +499,8 @@ impl QueueMonitor {
         config: DiskMonitorConfig,
         root_path: PathBuf,
         offloader: Option<Arc<QueueOffloader>>,
-        forget_range: Option<ForgetRange>,
         disk_usage: Arc<DiskUsage>,
-        events: EventSink,
+        hooks: EvictionHooks,
     ) -> Result<Self, Error> {
         let offloader = offloader.filter(|_| config.offload);
 
@@ -515,8 +519,7 @@ impl QueueMonitor {
             offloader,
             store_bytes,
             cursor: std::sync::Mutex::new(None),
-            forget_range,
-            events,
+            hooks,
             blocked: std::sync::Mutex::new(None),
         };
         monitor.rescan_store().await?;
@@ -527,7 +530,7 @@ impl QueueMonitor {
         if self.blocked.lock().unwrap().replace(reason) == Some(reason) {
             return;
         }
-        self.events.emit(SystemEvent::EvictionBlocked {
+        self.hooks.events.emit(SystemEvent::EvictionBlocked {
             queue: self.queue_id.clone(),
             reason,
             held_at,
@@ -761,11 +764,11 @@ impl QueueMonitor {
             match event.result {
                 Ok(()) => {
                     if event.kind == FileKind::Store {
-                        if let Some(forget) = &self.forget_range {
+                        if let Some(forget) = &self.hooks.forget_range {
                             forget(&self.queue_id, &event.id);
                         }
                     }
-                    self.events.emit(SystemEvent::FileEvicted {
+                    self.hooks.events.emit(SystemEvent::FileEvicted {
                         queue: self.queue_id.clone(),
                         kind: event.kind.into(),
                         file_id: event.id.clone(),
@@ -864,9 +867,8 @@ pub struct DiskMonitor {
     monitors: Arc<RwLock<std::collections::HashMap<QueueId, QueueMonitor>>>,
     root_path: PathBuf,
     handle: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
-    forget_range: Option<ForgetRange>,
     disk_usage: Arc<DiskUsage>,
-    events: EventSink,
+    hooks: EvictionHooks,
 }
 
 impl Drop for DiskMonitor {
@@ -927,9 +929,11 @@ impl DiskMonitor {
             monitors,
             root_path: root_path.as_ref().to_path_buf(),
             handle: std::sync::Mutex::new(Some(handle)),
-            forget_range,
             disk_usage,
-            events,
+            hooks: EvictionHooks {
+                forget_range,
+                events,
+            },
         })
     }
 
@@ -947,9 +951,8 @@ impl DiskMonitor {
             config,
             self.root_path.clone(),
             offloader,
-            self.forget_range.clone(),
             self.disk_usage.clone(),
-            self.events.clone(),
+            self.hooks.clone(),
         )
         .await?;
 

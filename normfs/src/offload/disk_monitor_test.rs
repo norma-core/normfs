@@ -227,9 +227,11 @@ async fn concurrent_rescans_and_out_of_order_publications_preserve_usage() {
         },
         root.to_path_buf(),
         None,
-        None,
         usage.clone(),
-        events::discard(),
+        EvictionHooks {
+            forget_range: None,
+            events: events::discard(),
+        },
     )
     .await
     .unwrap();
@@ -287,9 +289,11 @@ async fn seeded_monitor_with(
         },
         root.to_path_buf(),
         None,
-        None,
         Arc::new(DiskUsage::default()),
-        events,
+        EvictionHooks {
+            forget_range: None,
+            events,
+        },
     )
     .await
     .unwrap()
@@ -441,9 +445,11 @@ async fn cleanup_deletes_nothing_behind_a_link_below_the_data_directory() {
         },
         data.path().to_path_buf(),
         None,
-        None,
         Arc::new(DiskUsage::default()),
-        events::discard(),
+        EvictionHooks {
+            forget_range: None,
+            events: events::discard(),
+        },
     )
     .await
     .unwrap();
@@ -585,9 +591,11 @@ async fn store_moved_behind_a_link_after_counting(wal_ids: std::ops::RangeInclus
         },
         data.path().to_path_buf(),
         None,
-        None,
         Arc::new(DiskUsage::default()),
-        events::discard(),
+        EvictionHooks {
+            forget_range: None,
+            events: events::discard(),
+        },
     )
     .await
     .unwrap();
@@ -641,9 +649,11 @@ async fn store_files_behind_a_link_do_not_cost_other_store_files() {
         },
         data.path().to_path_buf(),
         None,
-        None,
         Arc::new(DiskUsage::default()),
-        events::discard(),
+        EvictionHooks {
+            forget_range: None,
+            events: events::discard(),
+        },
     )
     .await
     .unwrap();

@@ -132,12 +132,14 @@ async fn a_compressed_file_reads_back_as_its_input() {
             let sealed = f.seal(&data, 9, CompressionType::Zstd, encryption).await;
             let built = f.build(&data, 9, CompressionType::Zstd, encryption);
             assert_eq!(sealed.header, built.header);
+            assert_eq!(f.open(&built, 9), data);
             assert_eq!(
                 f.open(&sealed, 9),
                 data,
                 "{len} {compressible} {encryption:?}"
             );
-            if compressible {
+            // ruzstd emits a raw block for the short eight-symbol sample.
+            if compressible && (len == CAP || !cfg!(feature = "pure-rust")) {
                 assert!(sealed.body.len() < len / 2);
             }
         }

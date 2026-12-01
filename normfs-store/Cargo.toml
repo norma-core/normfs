@@ -15,34 +15,34 @@ c-libs = ["dep:zstd", "dep:zstd-sys"]
 pure-rust = ["dep:ruzstd"]
 
 [dependencies]
-log = "0.4"
-uintn = { version = "0.4.12", path = "../uintn-rs" }
-normfs-types = { version = "0.4.12", path = "../normfs-types" }
-normfs-crypto = { version = "0.4.12", path = "../normfs-crypto" }
-tokio = { version = "1", features = ["full"] }
-bytes = "1"
-normfs-wal = { version = "0.4.12", path = "../normfs-wal" }
-normfs-fs = { version = "0.4.12", path = "../normfs-fs" }
+log = "0.4.35"
+uintn = { version = "0.4.13", path = "../uintn-rs" }
+normfs-types = { version = "0.4.13", path = "../normfs-types" }
+normfs-crypto = { version = "0.4.13", path = "../normfs-crypto" }
+tokio = { version = "1.54.1", features = ["full"] }
+bytes = "1.12.2"
+normfs-wal = { version = "0.4.13", path = "../normfs-wal" }
+normfs-fs = { version = "0.4.13", path = "../normfs-fs" }
 
 # Compression libraries - C bindings (default, faster for zstd)
-zstd = { version = "0.13.1", optional = true, default-features = false, features = ["experimental"] }
+zstd = { version = "0.14.5", optional = true, default-features = false, features = ["experimental"] }
 # For a compression context that lives in memory allocated up front.
-zstd-sys = { version = "2.0.16", optional = true, default-features = false, features = ["experimental"] }
+zstd-sys = { version = "2.2.0", optional = true, default-features = false, features = ["experimental"] }
 
 # Compression libraries - Pure Rust (for platforms like FreeBSD)
-ruzstd = { version = "0.8", optional = true }
+ruzstd = { version = "0.9.1", optional = true }
 
 # XZ/LZMA - Pure Rust for both features (no C dependency)
-lzma-rust2 = "0.16"
+lzma-rust2 = "0.26.0"
 
 [build-dependencies]
-cc = "1"
+cc = "1.12.0"
 
 [dev-dependencies]
-uuid = { version = "1", features = ["v4", "fast-rng"] }
-criterion = { version = "0.4", features = ["async_tokio"] }
-tempfile = "3"
-tokio = { version = "1", features = ["test-util"] }
+uuid = { version = "1.29.3", features = ["v4", "fast-rng"] }
+criterion = { version = "0.8.2", features = ["async_tokio"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["test-util"] }
 
 [[bench]]
 name = "read_performance"

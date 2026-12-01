@@ -13,11 +13,6 @@ fn main() {
             "c/src/seed_sys.c"
         }),
     ];
-    if windows {
-        println!("cargo:rustc-link-lib=bcrypt");
-        println!("cargo:rustc-link-lib=advapi32");
-    }
-
     println!("cargo:rerun-if-changed={}", include_dir.display());
     for source in &sources {
         println!("cargo:rerun-if-changed={}", source.display());
@@ -28,6 +23,12 @@ fn main() {
         .include(&include_dir)
         .opt_level(3)
         .compile("normfs_crypto_c");
+
+    // MinGW resolves the archive's imports from libraries that follow it.
+    if windows {
+        println!("cargo:rustc-link-lib=bcrypt");
+        println!("cargo:rustc-link-lib=advapi32");
+    }
 }
 
 /// cl has its own flags; /WX holds the C to the same no-warnings bar as -Werror.

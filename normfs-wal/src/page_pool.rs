@@ -1788,7 +1788,6 @@ impl PagePool {
             let share = (count / PIN_SHARE_DIVISOR).min(count.saturating_sub(PIN_RESERVE));
             let mut budget = share.saturating_sub(pinned_now);
             let active = inner.ring.active_page();
-            let mut taking: Vec<bool> = vec![false; count];
 
             for k in 0..count {
                 let n = inner.ring.page_len(k);
@@ -1800,7 +1799,7 @@ impl PagePool {
                 if last < start || first > end {
                     continue;
                 }
-                if !taking[k] && inner.ring.page_pin_count(k) == 0 {
+                if inner.ring.page_pin_count(k) == 0 {
                     // Never the page being appended into. Pinning it stops the
                     // rotation that would free it, and it is the one page the
                     // writer cannot do without.
@@ -1818,7 +1817,6 @@ impl PagePool {
                     }
                     budget -= 1;
                 }
-                taking[k] = true;
                 for i in 0..n {
                     let id = first + u64::from(i);
                     if id < start || id > end {
