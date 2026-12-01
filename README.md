@@ -292,7 +292,7 @@ in `.exe`. On macOS and FreeBSD, use the native server build command above.
 | Linux | ARM64 / AArch64, GNU | Supported; WAL cross-build in CI |
 | Windows | x86_64 MSVC | Supported; workspace tests in CI |
 | Windows | x86_64 GNU / MinGW-w64 | Supported; workspace tests in CI |
-| macOS | Intel x86_64, Apple Silicon ARM64 | Supported; no current CI job |
+| macOS | Intel x86_64, Apple Silicon ARM64 | Supported; workspace tests on `macos-latest` |
 | FreeBSD | x86_64 | Supported; no current CI job |
 
 The supported CPU families are x86_64 (also called AMD64 or Intel 64) and

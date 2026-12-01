@@ -179,6 +179,21 @@ jobs:
       # relocked) fails here rather than at `cargo publish`.
       - run: cargo test --workspace --locked
 
+  macos-tests:
+    name: macOS (tests)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos
+      - run: cargo test --workspace --locked --no-fail-fast
+
   windows:
     name: cargo test --workspace (${{ matrix.target }})
     runs-on: windows-latest
