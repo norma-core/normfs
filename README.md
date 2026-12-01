@@ -289,7 +289,7 @@ in `.exe`. On macOS and FreeBSD, use the native server build command above.
 | Platform | Architecture / toolchain | Support and CI coverage |
 |----------|--------------------------|-------------------------|
 | Linux | x86_64 / AMD64, GNU | Supported; workspace tests, C tests, and cross-built WAL tests in CI |
-| Linux | ARM64 / AArch64, GNU | Supported; WAL cross-build in CI |
+| Linux | ARM64 / AArch64, GNU | Supported; native workspace tests and WAL cross-build in CI |
 | Windows | x86_64 MSVC | Supported; workspace tests in CI |
 | Windows | x86_64 GNU / MinGW-w64 | Supported; workspace tests in CI |
 | macOS | Intel x86_64, Apple Silicon ARM64 | Supported; workspace tests on `macos-latest` |
