@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use normfs::{
-    CloudSettings, DataSource, NormFS, NormFsSettings, Persist, QueueSettings, ReadPosition,
+    DataSource, NormFS, NormFsSettings, Persist, QueueSettings, ReadPosition, S3Settings,
 };
 use normfs_cloud::S3Client;
 use normfs_wal::WalSettings;
@@ -21,9 +21,9 @@ const PAGE: usize = 4096;
 const RECORD_LEN: usize = 1000;
 const PER_PAGE: u64 = 4;
 
-fn cloud_settings() -> Option<CloudSettings> {
+fn cloud_settings() -> Option<S3Settings> {
     let endpoint = std::env::var("S3_ENDPOINT_URL").ok()?;
-    Some(CloudSettings {
+    Some(S3Settings {
         endpoint,
         bucket: std::env::var("S3_BUCKET").unwrap_or_else(|_| "normfs-test".to_string()),
         region: std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".to_string()),
@@ -42,7 +42,7 @@ fn cloud_settings() -> Option<CloudSettings> {
 }
 
 /// `None` skips the test: no S3 configured.
-async fn s3() -> Option<CloudSettings> {
+async fn s3() -> Option<S3Settings> {
     let settings = cloud_settings()?;
     let client = S3Client::new(
         url::Url::parse(&settings.endpoint).unwrap(),
@@ -56,11 +56,11 @@ async fn s3() -> Option<CloudSettings> {
     Some(settings)
 }
 
-fn settings(cloud: CloudSettings) -> NormFsSettings {
+fn settings(cloud: S3Settings) -> NormFsSettings {
     settings_with(cloud, Persist::CLOUD)
 }
 
-fn settings_with(cloud: CloudSettings, persist: Persist) -> NormFsSettings {
+fn settings_with(cloud: S3Settings, persist: Persist) -> NormFsSettings {
     NormFsSettings {
         mem_page_size: PAGE,
         max_memory_usage: 64 * 1024,
@@ -69,7 +69,7 @@ fn settings_with(cloud: CloudSettings, persist: Persist) -> NormFsSettings {
             flush_retry_delay: Duration::from_millis(10),
             ..Default::default()
         },
-        cloud_settings: Some(cloud),
+        cloud_settings: Some(cloud.into()),
         queue_settings: QueueSettings::all_active().with_default_persist(persist),
         ..NormFsSettings::all_active()
     }
@@ -242,7 +242,7 @@ async fn records_recovered_from_the_bucket_are_readable_before_anything_lands() 
     fs.close().await.unwrap();
 }
 
-fn bucket(cloud: &CloudSettings) -> S3Client {
+fn bucket(cloud: &S3Settings) -> S3Client {
     S3Client::new(
         url::Url::parse(&cloud.endpoint).unwrap(),
         cloud.bucket.clone(),
@@ -253,7 +253,7 @@ fn bucket(cloud: &CloudSettings) -> S3Client {
     .unwrap()
 }
 
-async fn object(cloud: &CloudSettings, queue: &normfs::QueueId, file: u64) -> Option<Bytes> {
+async fn object(cloud: &S3Settings, queue: &normfs::QueueId, file: u64) -> Option<Bytes> {
     bucket(cloud)
         .get_object(&queue.to_cloud_key(&cloud.prefix, &UintN::from(file)))
         .await
@@ -432,7 +432,7 @@ fn id_of(id: &Option<normfs::proto::Id>) -> UintN {
 
 /// Checks each record against the object it names.
 async fn assert_landed(
-    cloud: &CloudSettings,
+    cloud: &S3Settings,
     queue: &normfs::QueueId,
     landed: &[normfs::proto::system::Event],
     files: u64,

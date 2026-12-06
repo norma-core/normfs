@@ -38,7 +38,7 @@ use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinHandle;
 
 pub use lookup::LookupError;
-pub use normfs_cloud::CloudSettings;
+pub use normfs_cloud::{BearerSettings, CloudSettings, S3Settings};
 pub use normfs_store::{StoreError, StoreWriteConfig};
 pub use normfs_types::{DataSource, QueueId, ReadEntry, ReadPosition};
 pub use normfs_wal::WalError;
@@ -818,46 +818,22 @@ impl NormFS {
             }
         });
 
-        // Create S3 client and extract prefix if settings are provided
-        let (cloud_client, cloud_prefix) = if let Some(ref cloud_settings) = settings.cloud_settings
-        {
-            let endpoint = url::Url::parse(&cloud_settings.endpoint)
-                .map_err(|e| Error::from(normfs_cloud::errors::CloudError::InvalidUrl(e)))?;
-
-            match normfs_cloud::S3Client::new(
-                endpoint,
-                cloud_settings.bucket.clone(),
-                cloud_settings.region.clone(),
-                cloud_settings.access_key.clone(),
-                cloud_settings.secret_key.clone(),
-            ) {
-                Ok(client) => {
-                    let client = client.with_upload_limit(settings.max_concurrent_uploads);
-                    log::info!(target: "normfs",
-                        "Created S3 client for bucket '{}' at endpoint '{}' with prefix '{}'",
-                        cloud_settings.bucket, cloud_settings.endpoint, cloud_settings.prefix
-                    );
-                    (Some(Arc::new(client)), Some(cloud_settings.prefix.clone()))
-                }
-                Err(e) => {
-                    log::error!(target: "normfs", "Failed to create S3 client: {}", e);
-                    if let Some(pattern) = cloud_rules.first() {
-                        return Err(ConfigError::CloudWithoutSettings {
-                            pattern: pattern.clone(),
-                        }
-                        .into());
-                    }
-                    (None, None)
-                }
+        let (cloud_client, cloud_prefix) = match &settings.cloud_settings {
+            Some(config) => {
+                let client = config
+                    .client()
+                    .map_err(|error| ConfigError::InvalidCloudSettings(error.to_string()))?
+                    .with_upload_limit(settings.max_concurrent_uploads);
+                log::info!(target: "normfs", "Cloud storage configured with prefix '{}'", config.prefix());
+                (Some(Arc::new(client)), Some(config.prefix().to_owned()))
             }
-        } else {
-            (None, None)
+            None => (None, None),
         };
 
         // Files read back from the bucket have their signatures checked whole.
         let cloud = if let (Some(client), Some(prefix)) = (&cloud_client, &cloud_prefix) {
             log::info!(target: "normfs", "Cloud layer under prefix: {}", prefix);
-            let backend = normfs_cloud::S3Store::new(client.clone(), prefix);
+            let backend = normfs_cloud::CloudStore::new(client.clone(), prefix);
             Some(Arc::new(Layer::new(Arc::new(backend), None, true)))
         } else {
             log::info!(target: "normfs", "Cloud layer disabled");
@@ -928,7 +904,7 @@ impl NormFS {
                 let client = (**client)
                     .clone()
                     .with_upload_limit(settings.max_concurrent_uploads);
-                let put = normfs_cloud::S3Store::new(Arc::new(client), prefix);
+                let put = normfs_cloud::CloudStore::new(Arc::new(client), prefix);
                 Some(Arc::new(
                     normfs_store::LayerSink::new(cloud.clone(), after, events.clone())
                         .with_put(Arc::new(put)),

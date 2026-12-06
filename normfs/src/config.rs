@@ -84,6 +84,7 @@ pub enum Drainer {
 
 #[derive(Debug)]
 pub enum ConfigError {
+    InvalidCloudSettings(String),
     Glob(globset::Error),
     /// Only the store migration ever consumes a `.wal`, so without a store
     /// the files would pile up and nothing would archive or delete them.
@@ -112,6 +113,9 @@ pub enum ConfigError {
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            ConfigError::InvalidCloudSettings(error) => {
+                write!(f, "invalid cloud settings: {error}")
+            }
             ConfigError::Glob(e) => write!(f, "invalid queue pattern: {e}"),
             ConfigError::WalWithoutStore { pattern } => {
                 write!(

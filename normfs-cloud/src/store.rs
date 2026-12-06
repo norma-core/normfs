@@ -4,7 +4,7 @@ use normfs_types::{DataSource, QueueId};
 use std::sync::Arc;
 use uintn::UintN;
 
-use crate::client::S3Client;
+use crate::CloudClient;
 use crate::errors::CloudError;
 use crate::paths;
 
@@ -12,13 +12,13 @@ use crate::paths;
 /// HEAD that reads its size back; S3 and its lookalikes are read-after-write
 /// consistent for a new key, so the HEAD is the verification and nothing has
 /// to wait for it. Appending, deleting and listing answer `Unsupported`.
-pub struct S3Store {
-    client: Arc<S3Client>,
+pub struct CloudStore {
+    client: Arc<CloudClient>,
     prefix: String,
 }
 
-impl S3Store {
-    pub fn new(client: Arc<S3Client>, prefix: &str) -> Self {
+impl CloudStore {
+    pub fn new(client: Arc<CloudClient>, prefix: &str) -> Self {
         let prefix = if prefix.is_empty() || prefix.ends_with('/') {
             prefix.to_string()
         } else {
@@ -27,7 +27,7 @@ impl S3Store {
         Self { client, prefix }
     }
 
-    pub fn client(&self) -> &Arc<S3Client> {
+    pub fn client(&self) -> &Arc<CloudClient> {
         &self.client
     }
 
@@ -57,7 +57,7 @@ impl From<CloudError> for BackendError {
     }
 }
 
-impl Backend for S3Store {
+impl Backend for CloudStore {
     fn source(&self) -> DataSource {
         DataSource::Cloud
     }
@@ -161,3 +161,5 @@ impl Backend for S3Store {
         })
     }
 }
+
+pub type S3Store = CloudStore;

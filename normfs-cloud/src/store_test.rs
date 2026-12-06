@@ -1,4 +1,4 @@
-use crate::client::S3Client;
+use crate::S3Client;
 use crate::store::S3Store;
 use bytes::Bytes;
 use normfs_store::{Backend, BackendError, Body};

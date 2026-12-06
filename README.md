@@ -228,6 +228,39 @@ not supported by this server yet.
 
 Ctrl+C initiates a close and flush; Unix service managers can also use SIGTERM.
 
+### Token-authenticated cloud storage
+
+Embedded applications can select exactly one `CloudSettings` backend: `S3` with
+S3 signing credentials, or `Bearer` with a service URL and API token. The Bearer
+service maps the token to its bucket; the client never supplies a bucket name.
+It must provide S3-shaped PUT, HEAD, GET/Range and ListObjectsV2 responses.
+
+```rust,ignore
+use normfs::{BearerSettings, NormFsSettings};
+
+let mut settings = NormFsSettings::all_active();
+settings.cloud_settings = Some(BearerSettings {
+    endpoint: "https://cloud.normacore.dev/s/storage/v1/".into(),
+    token: configured_token,
+    prefix: String::new(),
+}.into());
+```
+
+The base URL must end in `/`, without URL credentials, query or fragment. HTTP
+is available for explicit private/local deployments; use HTTPS across untrusted
+networks. Authentication is only `Authorization: Bearer …`; redirects fail rather
+than forwarding the credential. A forbidden HEAD is an authorization error, not
+an absent file. Upload concurrency, streamed bodies, stall detection and remote
+size verification are shared with the S3 backend. Objects use a single PUT, so
+configure page/store sizes within the service's single-object upload limit.
+Invalid configured backends fail startup instead of silently disabling offload.
+
+Rust callers upgrading the former `CloudSettings { … }` struct should use
+`S3Settings { … }.into()` at `NormFsSettings.cloud_settings`. `CloudClient` and
+`CloudStore` describe both modes; `S3Client` and `S3Store` remain aliases.
+`bucket()` and `credentials()` now return `Option`, because Bearer mode has neither.
+Credential settings redact their Debug output and wipe owned secret strings on drop.
+
 ### Read, Write, and Pool Diagnostics
 
 The server logs to stderr and uses `RUST_LOG` (default: `info`). For wait and
