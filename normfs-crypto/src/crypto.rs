@@ -100,6 +100,10 @@ impl CryptoContext {
         Bytes::copy_from_slice(&self.instance_id)
     }
 
+    pub fn public_key_bytes(&self) -> [u8; 32] {
+        self.signing_key.verifying_key().to_bytes()
+    }
+
     pub fn sign(&self, data: &[u8]) -> Signature {
         self.signing_key.sign(data)
     }

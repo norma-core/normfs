@@ -1006,6 +1006,17 @@ impl NormFS {
         self.crypto_ctx.instance_id_bytes()
     }
 
+    /// The Ed25519 public key whose SHA-256 digest is this instance's ID.
+    pub fn get_instance_public_key(&self) -> [u8; 32] {
+        self.crypto_ctx.public_key_bytes()
+    }
+
+    /// Proves possession without exporting the seed. Callers must construct a
+    /// domain-separated message locally, not sign arbitrary remote challenges.
+    pub fn sign_instance_message(&self, data: &[u8]) -> [u8; 64] {
+        self.crypto_ctx.sign(data).to_bytes()
+    }
+
     /// Resolve a queue path to a QueueId with absolute path
     /// If the path is relative, it will be prefixed with /instance_id/
     /// If the path is absolute (starts with /), it will be used as-is
@@ -2444,3 +2455,6 @@ impl NormFS {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod identity_test;
