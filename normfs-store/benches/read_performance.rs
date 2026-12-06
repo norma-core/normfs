@@ -1,8 +1,9 @@
 use bytes::{Bytes, BytesMut};
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use normfs_crypto::CryptoContext;
-use normfs_store::header::{CompressionType, EncryptionType, FileAuthentication, StoreHeader};
+use normfs_store::header::{CompressionType, EncryptionType, StoreHeader};
 use normfs_store::store_header_v1::AnyStoreHeader;
+use normfs_store::{AnyFileAuthentication, file_authentication_v1::FileAuthenticationV1};
 use normfs_types::QueueIdResolver;
 use std::sync::Arc;
 use std::time::Duration;
@@ -103,13 +104,9 @@ fn create_store_file(crypto_ctx: &CryptoContext, config: &BenchConfig, wal_data:
     let mut header_bytes = BytesMut::new();
     header.write_to_bytes(&mut header_bytes);
 
-    // Step 4: Sign header and content
-    let header_signature = crypto_ctx.sign(&header_bytes);
-    let content_signature = crypto_ctx.sign(&final_data);
-
-    // Step 5: Create FileAuthentication
     let file_auth =
-        FileAuthentication::new(header_signature.to_bytes(), content_signature.to_bytes());
+        FileAuthenticationV1::sign(crypto_ctx, &queue_id, &file_id, &header_bytes, &final_data)
+            .unwrap();
 
     // Step 6: Assemble complete store file
     let mut complete_file = BytesMut::new();
@@ -130,7 +127,7 @@ fn benchmark_extract(
     let file_id = UintN::from(1u64);
 
     // Parse FileAuthentication
-    let (file_auth, auth_size) = FileAuthentication::from_bytes(store_bytes)?;
+    let (file_auth, auth_size) = AnyFileAuthentication::from_bytes(store_bytes)?;
 
     // Parse StoreHeader
     let content_after_auth = &store_bytes[auth_size..];
@@ -139,13 +136,13 @@ fn benchmark_extract(
     // Verify signatures if enabled
     if config.verify_signatures {
         let header_bytes = &content_after_auth[..header_size];
-        crypto_ctx
-            .verify(header_bytes, &file_auth.header_signature)
+        file_auth
+            .verify_header(crypto_ctx, &queue_id, &file_id, header_bytes)
             .map_err(|_| normfs_store::StoreError::SignatureVerificationFailed)?;
 
         let content_bytes = &content_after_auth[header_size..];
-        crypto_ctx
-            .verify(content_bytes, &file_auth.content_signature)
+        file_auth
+            .verify_content(crypto_ctx, &queue_id, &file_id, header_bytes, content_bytes)
             .map_err(|_| normfs_store::StoreError::SignatureVerificationFailed)?;
     }
 

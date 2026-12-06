@@ -2,7 +2,9 @@
 
 The post-quantum migration covers station registration and every asymmetric
 signature written by NormFS, including persisted store files. This change is the
-primitive layer; the file-format and station-protocol rollout is still pending.
+primitive and store-format layers; the station-protocol rollout is still pending.
+Existing stored files are not rewritten: legacy signatures remain readable, while
+all new store files use ML-DSA-65.
 
 ## Typed signing
 
@@ -24,25 +26,47 @@ ML-DSA with an empty FIPS context, not a bespoke prehash construction. Store and
 station callers must bind the algorithm/version and operation-specific identity
 in their signed input when they adopt this API.
 
+## Store authentication V1
+
+New files start with a 6,634-byte authentication block: little-endian u64
+version (1), little-endian u64 signing-key type (2, ML-DSA-65), then 3,309-byte
+header and content signatures. Both signatures bind the queue, file ID and
+header; the content signature also binds the stored body. The signing input is
+`normfs.store.authentication.v1\0`, the little-endian u64 key type, one part
+byte (0 for header, 1 for content), then queue UTF-8 bytes, `file_id.value_to_bytes()`,
+header bytes and, for part 1, body bytes. Each variable field has a little-endian
+u64 byte-length prefix. The FIPS context is empty.
+
+V0's 152-byte authentication block remains an explicit legacy read path. No
+existing file is converted, re-encrypted or re-signed. Queue/file identities and
+encryption derivation remain unchanged. Landed-file events carry the signature
+type and authentication version alongside the raw content signature. Historical
+events lack these new fields; their zero type means unspecified.
+
+The larger envelope adds 6,482 bytes per file and increases header range reads.
+Signing/verification currently builds a contiguous signed input, including a
+copy of the body for the content signature; this is temporary memory proportional
+to the stored file size. ML-DSA signatures are randomized, so separately sealing
+the same content does not produce identical authentication bytes.
+
 ## Compatibility work still required
 
 - The current instance ID hashes the legacy Ed25519 public key. Queue paths and
   encryption derivation depend on that identity. Decide and implement a versioned
   identity transition before changing it; a different key must not silently
   orphan existing queues or make data undecryptable.
-- Store authentication V0 has a fixed 152-byte layout. Introduce a versioned
-  authentication envelope and retain explicit old-format readers. Update all
-  writers, range-read bounds, landed-file metadata and event consumers.
-- The C store pack layout reserves that authentication size. Its changed bounds
-  must pass the Frama-C proof and smoke-test checks before delivery.
-- Provide an explicit, restart-safe path to verify and re-sign existing store
-  data. A new signer alone does not migrate archived signatures.
 - The inspected WAL paths use CRC/AEAD rather than Ed25519 signatures. Symmetric
   encryption and S3 HMAC request signing are outside this asymmetric migration.
 - Station/cloud contracts still need typed keys, the new proof format and Go
   verification before enrollment can use this layer.
 
 ## Evidence
+
+The store-format change passed the workspace suite (746 tests). After removing
+the unused conversion helper and adding range-read substitution coverage, the
+affected library suites passed again (128 NormFS + 68 store tests). The C pack
+layout report passes `verify/check-proved.sh`: 135 records, including 39 smoke
+checks, all passing (96 non-smoke obligations).
 
 Tests cover reopening, wrong keys, altered payloads/signatures, downgrade attempts,
 invalid lengths, and independent CIRCL seed derivation/signature verification.

@@ -8,24 +8,7 @@ use zeroize::Zeroizing;
 
 use crate::CryptoError;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u64)]
-pub enum SigningKeyType {
-    Ed25519 = 1,
-    MlDsa65 = 2,
-}
-
-impl TryFrom<u64> for SigningKeyType {
-    type Error = CryptoError;
-
-    fn try_from(value: u64) -> Result<Self, Self::Error> {
-        match value {
-            1 => Ok(Self::Ed25519),
-            2 => Ok(Self::MlDsa65),
-            other => Err(CryptoError::UnsupportedKeyType(other)),
-        }
-    }
-}
+pub use normfs_types::SigningKeyType;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublicSigningKey {

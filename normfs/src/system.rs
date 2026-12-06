@@ -245,7 +245,12 @@ fn file(f: FileFacts) -> pb::File {
         raw_bytes: f.raw_bytes.unwrap_or(0),
         compression: compression(f.compression) as i32,
         encryption: encryption(f.encryption) as i32,
-        content_signature: Bytes::copy_from_slice(&f.content_signature),
+        content_signature: f.content_signature,
+        signature_type: match f.signature_type {
+            normfs_types::SigningKeyType::Ed25519 => pb::SignatureType::StEd25519,
+            normfs_types::SigningKeyType::MlDsa65 => pb::SignatureType::StMlDsa65,
+        } as i32,
+        authentication_version: f.authentication_version,
     }
 }
 

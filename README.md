@@ -41,7 +41,7 @@ copied. Propagation is flat to 1000 readers and then the fan-out starts to cost.
 - 🗄️ **Tiered Storage**: Memory → WAL → Compressed Store → Cloud archival
 - ⚡ **Efficient Replay**: Bounded decoded-file slots, cached queue file bounds, and batched file opening
 - 🤖 **Multi-System Isolation**: Unique instance IDs for safe fleet-wide cloud syncing
-- 🔒 **Stored Data Protection**: AES-256-GCM encryption + Ed25519 signatures
+- 🔒 **Stored Data Protection**: AES-256-GCM encryption + ML-DSA-65 signatures for new store files (legacy Ed25519 files remain readable)
 - 📡 **Wire Compression**: Negotiated zstd for read responses, with raw fallback when compression cannot keep up
 - 📖 **Flexible Reads**: Absolute/relative positioning, tail reads, subscriptions, step queries
 - ⏱️ **Time Sync**: Nanosecond-precision timestamps for distributed coordination

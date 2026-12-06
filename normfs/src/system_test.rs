@@ -64,7 +64,9 @@ fn a_landed_file_keeps_its_ids_and_signature() {
         raw_bytes: Some(9000),
         compression: CompressionType::Zstd,
         encryption: EncryptionType::Aes,
-        content_signature: [0xAB; 64],
+        content_signature: Bytes::from_static(&[0xAB; 64]),
+        signature_type: normfs_types::SigningKeyType::Ed25519,
+        authentication_version: 0,
     };
     let landed = event(SystemEvent::FileLanded {
         file: facts,

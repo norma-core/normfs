@@ -14,7 +14,7 @@
  * contiguous, so it is written or sent without another copy. Offsets are
  * from the start of the slot.
  */
-#define NORMFS_STORE_PACK_AUTH_SIZE 152
+#define NORMFS_STORE_PACK_AUTH_SIZE 6634
 #define NORMFS_STORE_PACK_NONCE_SIZE 12
 #define NORMFS_STORE_PACK_TAG_SIZE 16
 #define NORMFS_STORE_PACK_ZSTD_BLOCK (128 * 1024)

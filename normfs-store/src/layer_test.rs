@@ -75,3 +75,41 @@ async fn the_range_and_queue_start_come_from_the_file_header() {
         Some(UintN::from(45u64))
     );
 }
+
+#[tokio::test]
+async fn header_range_reads_reject_a_file_copied_under_another_id() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let crypto = Arc::new(CryptoContext::open(temp.path()).unwrap());
+    let backend = local(temp.path());
+    let layer = Layer::new(backend.clone(), Some(crypto.clone()), true);
+    let queue = QueueIdResolver::new(crypto.instance_id_hex()).resolve("cam");
+    let original = UintN::from(1u64);
+    let copied = UintN::from(2u64);
+    let file = store_file::build(
+        &queue,
+        &original,
+        CompressionType::None,
+        EncryptionType::None,
+        UintN::from(100u64),
+        UintN::from(3u64),
+        &Bytes::from_static(b"observations"),
+        &crypto,
+    )
+    .unwrap();
+    backend
+        .put(&queue, &original, Body::Runs(vec![file.to_bytes()]))
+        .await
+        .unwrap();
+    backend
+        .put(&queue, &copied, Body::Runs(vec![file.to_bytes()]))
+        .await
+        .unwrap();
+    assert_eq!(
+        layer.get_file_range(&queue, &original).await.unwrap(),
+        Some((UintN::from(100u64), UintN::from(102u64)))
+    );
+    assert!(matches!(
+        layer.get_file_range(&queue, &copied).await,
+        Err(crate::layer::LayerError::SignatureVerificationFailed)
+    ));
+}

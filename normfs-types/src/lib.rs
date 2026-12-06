@@ -1,6 +1,9 @@
 use bytes::Bytes;
 use uintn::UintN;
 
+mod signing;
+pub use signing::{SigningKeyType, SigningKeyTypeError};
+
 /// Callback type for subscription notifications
 pub type SubscriberCallback = Box<dyn Fn(&[(UintN, Bytes)]) -> bool + Send + Sync>;
 

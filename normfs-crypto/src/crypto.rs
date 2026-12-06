@@ -27,7 +27,6 @@ pub enum CryptoError {
     InvalidNonce,
     Verification,
     Signing,
-    UnsupportedKeyType(u64),
 }
 
 impl std::fmt::Display for CryptoError {
@@ -40,9 +39,6 @@ impl std::fmt::Display for CryptoError {
             CryptoError::InvalidNonce => write!(f, "Invalid nonce size"),
             CryptoError::Verification => write!(f, "Signature verification failed"),
             CryptoError::Signing => write!(f, "Signature generation failed"),
-            CryptoError::UnsupportedKeyType(value) => {
-                write!(f, "Unsupported signing key type: {value}")
-            }
         }
     }
 }

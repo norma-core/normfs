@@ -449,7 +449,13 @@ async fn assert_landed(
         let object = object(cloud, queue, n as u64 + 1).await.unwrap();
         assert_eq!(in_cloud.key, queue.to_cloud_key(&cloud.prefix, &file_id));
         assert_eq!(facts.file_bytes, object.len() as u64);
-        assert_eq!(facts.content_signature.as_ref(), &object[88..152]);
+        let (auth, _) = normfs_store::AnyFileAuthentication::from_bytes(&object).unwrap();
+        assert_eq!(facts.content_signature, auth.content_signature());
+        assert_eq!(
+            facts.signature_type(),
+            normfs::proto::system::SignatureType::StMlDsa65
+        );
+        assert_eq!(facts.authentication_version, 1);
     }
 }
 

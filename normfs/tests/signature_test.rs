@@ -1,8 +1,8 @@
 use bytes::Bytes;
 use normfs::{NormFS, NormFsSettings};
-use normfs_crypto::CryptoContext;
-use normfs_store::header::{FileAuthentication, SignatureType};
+use normfs_crypto::{CryptoContext, SigningKeyType};
 use normfs_store::store_header_v1::AnyStoreHeader;
+use normfs_store::AnyFileAuthentication;
 use std::sync::Arc;
 use tempfile::TempDir;
 use uintn::UintN;
@@ -67,26 +67,28 @@ async fn test_signature_verification() {
 
     let crypto_ctx = CryptoContext::open(&data_dir).unwrap();
 
-    // Parse FileAuthentication
-    let (file_auth, auth_size) = FileAuthentication::from_bytes(&store_bytes).unwrap();
+    let (file_auth, auth_size) = AnyFileAuthentication::from_bytes(&store_bytes).unwrap();
 
-    assert_eq!(file_auth.header_signature_type, SignatureType::Ed25519);
-    assert_eq!(file_auth.content_signature_type, SignatureType::Ed25519);
+    assert_eq!(file_auth.signature_type(), SigningKeyType::MlDsa65);
+    assert_eq!(file_auth.version(), 1);
 
-    // Parse StoreHeader
     let content_after_auth = &store_bytes[auth_size..];
     let (_header, header_size) = AnyStoreHeader::from_bytes(content_after_auth).unwrap();
 
-    // Verify header signature
     let header_bytes = &content_after_auth[..header_size];
-    crypto_ctx
-        .verify(header_bytes, &file_auth.header_signature)
+    file_auth
+        .verify_header(&crypto_ctx, &queue_id, &file_id, header_bytes)
         .unwrap();
 
-    // Verify content signature
     let content_bytes = &content_after_auth[header_size..];
-    crypto_ctx
-        .verify(content_bytes, &file_auth.content_signature)
+    file_auth
+        .verify_content(
+            &crypto_ctx,
+            &queue_id,
+            &file_id,
+            header_bytes,
+            content_bytes,
+        )
         .unwrap();
 
     println!("✓ Signature verification successful!");
@@ -141,20 +143,17 @@ async fn test_signature_verification_fails_on_tampered_header() {
 
     let crypto_ctx = CryptoContext::open(&data_dir).unwrap();
 
-    // Parse FileAuthentication
-    let (file_auth, auth_size) = FileAuthentication::from_bytes(&store_bytes).unwrap();
+    let (file_auth, auth_size) = AnyFileAuthentication::from_bytes(&store_bytes).unwrap();
 
-    // Parse StoreHeader
     let content_after_auth = &store_bytes[auth_size..];
     let (_, header_size) = AnyStoreHeader::from_bytes(content_after_auth).unwrap();
 
-    // Tamper with header
     let mut tampered_header = content_after_auth[..header_size].to_vec();
     if !tampered_header.is_empty() {
         tampered_header[0] ^= 0xFF;
     }
 
-    let result = crypto_ctx.verify(&tampered_header, &file_auth.header_signature);
+    let result = file_auth.verify_header(&crypto_ctx, &queue_id, &file_id, &tampered_header);
 
     assert!(
         result.is_err(),
@@ -213,20 +212,23 @@ async fn test_signature_verification_fails_on_tampered_content() {
 
     let crypto_ctx = CryptoContext::open(&data_dir).unwrap();
 
-    // Parse FileAuthentication
-    let (file_auth, auth_size) = FileAuthentication::from_bytes(&store_bytes).unwrap();
+    let (file_auth, auth_size) = AnyFileAuthentication::from_bytes(&store_bytes).unwrap();
 
-    // Parse StoreHeader
     let content_after_auth = &store_bytes[auth_size..];
     let (_, header_size) = AnyStoreHeader::from_bytes(content_after_auth).unwrap();
 
-    // Tamper with content
     let mut tampered_content = content_after_auth[header_size..].to_vec();
     if !tampered_content.is_empty() {
         tampered_content[0] ^= 0xFF;
     }
 
-    let result = crypto_ctx.verify(&tampered_content, &file_auth.content_signature);
+    let result = file_auth.verify_content(
+        &crypto_ctx,
+        &queue_id,
+        &file_id,
+        &content_after_auth[..header_size],
+        &tampered_content,
+    );
 
     assert!(
         result.is_err(),

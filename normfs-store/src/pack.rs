@@ -16,15 +16,16 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use uintn::UintN;
 
-use crate::header::{CompressionType, EncryptionType, FileAuthentication, StoreHeader};
+use crate::header::{CompressionType, EncryptionType, StoreHeader};
 use crate::store_file::SealedFile;
 use crate::store_header_v1::{STORE_HEADER_V1_MAX_SIZE, StoreHeaderV1};
 
-const AUTH_SIZE: usize = FileAuthentication::SIZE;
+use crate::file_authentication_v1::{FILE_AUTH_V1_SIZE, FileAuthenticationV1};
+const AUTH_SIZE: usize = FILE_AUTH_V1_SIZE;
 const TAG_SIZE: usize = 16;
 
 // Mirrors NORMFS_STORE_PACK_AUTH_SIZE, which the C layout reserves for it.
-const _: () = assert!(AUTH_SIZE == 152);
+const _: () = assert!(AUTH_SIZE == 6634);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -144,7 +145,7 @@ impl Packer {
     }
 
     /// Seals the first `input_len` bytes of `slot` as store file `file_id`,
-    /// the same bytes [`crate::store_file::build`] makes of them. The result
+    /// the same authenticated content as [`crate::store_file::build`]. The result
     /// holds the slot until it is dropped.
     #[allow(clippy::too_many_arguments)]
     pub fn seal(
@@ -220,10 +221,14 @@ impl Packer {
         let body_len = file_len - body_at;
         out[AUTH_SIZE..body_at].copy_from_slice(&header_bytes);
 
-        let header_signature = crypto.sign(&header_bytes);
-        let content_signature = crypto.sign(&out[body_at..body_at + body_len]);
-        let auth =
-            FileAuthentication::new(header_signature.to_bytes(), content_signature.to_bytes());
+        let auth = FileAuthenticationV1::sign(
+            crypto,
+            queue,
+            file_id,
+            &header_bytes,
+            &out[body_at..body_at + body_len],
+        )
+        .map_err(io::Error::other)?;
         let mut auth_bytes = BytesMut::with_capacity(AUTH_SIZE);
         auth.write_to_bytes(&mut auth_bytes);
         out[..AUTH_SIZE].copy_from_slice(&auth_bytes);

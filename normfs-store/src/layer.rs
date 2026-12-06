@@ -4,8 +4,9 @@ use normfs_types::{BoundedMap, DataSource, QueueId};
 use std::sync::{Arc, RwLock};
 use uintn::{Error as UintNError, UintN};
 
+use crate::AnyFileAuthentication;
 use crate::backend::{Backend, BackendError, End};
-use crate::header::{FileAuthentication, StoreHeaderError};
+use crate::header::StoreHeaderError;
 use crate::store_file::HEAD_LEN;
 use crate::store_header_v1::{AnyStoreHeader, AnyStoreHeaderError};
 
@@ -186,13 +187,13 @@ impl Layer {
             return Ok(None);
         };
 
-        let (file_auth, auth_size) = FileAuthentication::from_bytes(&head)?;
+        let (file_auth, auth_size) = AnyFileAuthentication::from_bytes(&head)?;
         let after_auth = &head[auth_size..];
         let (header, header_size) = AnyStoreHeader::from_bytes(after_auth)?;
 
         if let Some(crypto) = &self.verify_headers {
-            crypto
-                .verify(&after_auth[..header_size], &file_auth.header_signature)
+            file_auth
+                .verify_header(crypto, queue, file_id, &after_auth[..header_size])
                 .map_err(|_| LayerError::SignatureVerificationFailed)?;
         }
         Ok(Some(header))
