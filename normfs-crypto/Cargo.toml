@@ -10,6 +10,7 @@ homepage.workspace = true
 description = "Cryptographic primitives for NormFS (AES-256-GCM encryption, Ed25519 signatures)"
 
 [dependencies]
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["alloc", "aws-lc-sys"] }
 normfs-types = { version = "0.4.12", path = "../normfs-types" }
 uintn = { version = "0.4.12", path = "../uintn-rs" }
 bytes = "1"
