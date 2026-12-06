@@ -51,10 +51,10 @@ the same content does not produce identical authentication bytes.
 
 ## Compatibility work still required
 
-- The current instance ID hashes the legacy Ed25519 public key. Queue paths and
-  encryption derivation depend on that identity. Decide and implement a versioned
-  identity transition before changing it; a different key must not silently
-  orphan existing queues or make data undecryptable.
+- The NormFS instance ID hashes the legacy Ed25519 public key and remains the
+  storage namespace and encryption input. The cloud relay derives its own station
+  ID from the typed ML-DSA public key. It uses that ID in relay URLs while NormFS
+  continues to resolve queues with the existing instance ID.
 - The inspected WAL paths use CRC/AEAD rather than Ed25519 signatures. Symmetric
   encryption and S3 HMAC request signing are outside this asymmetric migration.
 - Station/cloud contracts still need typed keys, the new proof format and Go

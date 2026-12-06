@@ -982,15 +982,16 @@ impl NormFS {
         self.crypto_ctx.instance_id_bytes()
     }
 
-    /// The Ed25519 public key whose SHA-256 digest is this instance's ID.
-    pub fn get_instance_public_key(&self) -> [u8; 32] {
-        self.crypto_ctx.public_key_bytes()
+    pub fn get_instance_signing_key(&self) -> normfs_crypto::PublicSigningKey {
+        self.crypto_ctx.public_signing_key()
     }
 
-    /// Proves possession without exporting the seed. Callers must construct a
-    /// domain-separated message locally, not sign arbitrary remote challenges.
-    pub fn sign_instance_message(&self, data: &[u8]) -> [u8; 64] {
-        self.crypto_ctx.sign(data).to_bytes()
+    /// Callers must construct a domain-separated message locally before signing.
+    pub fn sign_instance_message(
+        &self,
+        data: &[u8],
+    ) -> Result<normfs_crypto::TypedSignature, normfs_crypto::CryptoError> {
+        self.crypto_ctx.sign_typed(data)
     }
 
     /// Resolve a queue path to a QueueId with absolute path
