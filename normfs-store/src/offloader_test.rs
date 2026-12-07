@@ -975,6 +975,14 @@ async fn offload_resumes_on_enable_and_retries_the_current_file_on_its_original_
     offloader.file_landed(UintN::one());
     put(local.as_ref(), &queue, 2).await;
     offloader.file_landed(UintN::from(2u64));
+    moved(&second, &queue, 2).await;
+    assert!(
+        offloader
+            .get_latest_offloaded_id()
+            .await
+            .is_none_or(|id| id < UintN::one())
+    );
+    active.send_replace(None);
     *first.refuse.lock().unwrap() = 0;
 
     wait_for("both destinations to verify a file", async || {

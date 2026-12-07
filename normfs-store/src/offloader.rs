@@ -163,7 +163,7 @@ impl QueueOffloader {
         // Records of files this worker put, held until there is a bound to carry.
         let mut landed = Vec::new();
         let mut dropped: u64 = 0;
-        let mut later = BTreeMap::new();
+        let mut later = BTreeMap::<UintN, Tried>::new();
         let mut retry_at = Instant::now();
         // A file at or below this was tried already, so it may have landed.
         let mut newest_tried: Option<UintN> = None;
@@ -173,26 +173,52 @@ impl QueueOffloader {
                 scanned = worker.queue_existing(&shared, &mut scan_failures).await;
                 scan_at = Instant::now() + RETRY_DELAY;
             }
-            if !later.is_empty() && Instant::now() >= retry_at {
-                shared.pending.lock().unwrap().extend(later.keys().cloned());
+            let active = destination.current();
+            let can_retry = |tried: &Tried| active.is_some() || tried.destination.is_some();
+            let has_retry = later.values().any(can_retry);
+            if has_retry && Instant::now() >= retry_at {
+                shared.pending.lock().unwrap().extend(
+                    later
+                        .iter()
+                        .filter(|(_, tried)| can_retry(tried))
+                        .map(|(id, _)| id.clone()),
+                );
+                retry_at = Instant::now() + RETRY_DELAY;
             }
-            let next = shared.pending.lock().unwrap().pop_first();
+            let next = {
+                let mut pending = shared.pending.lock().unwrap();
+                if active.is_some() {
+                    pending.pop_first()
+                } else {
+                    later
+                        .iter()
+                        .find(|(id, tried)| can_retry(tried) && pending.contains(*id))
+                        .map(|(id, _)| pending.take(id).expect("pending file still present"))
+                }
+            };
             let Some(file_id) = next else {
-                if !scanned || moved.has_gap() || !landed.is_empty() || !later.is_empty() {
+                if !scanned || moved.has_gap() || !landed.is_empty() || has_retry {
                     let mut until = Instant::now() + GAP_RECHECK;
-                    if !later.is_empty() {
+                    if has_retry {
                         until = until.min(retry_at);
                     }
                     if !scanned {
                         until = until.min(scan_at);
                     }
-                    let _ = tokio::time::timeout_at(until, shared.wake.notified()).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(until) => {},
+                        _ = shared.wake.notified() => {},
+                        _ = destination.changed() => {},
+                    }
                     if scanned {
                         let through = moved.advance(&worker, &shared).await;
                         worker.emit_landed(&mut landed, through);
                     }
                 } else {
-                    shared.wake.notified().await;
+                    tokio::select! {
+                        _ = shared.wake.notified() => {},
+                        _ = destination.changed() => {},
+                    }
                 }
                 continue;
             };
@@ -201,9 +227,11 @@ impl QueueOffloader {
             if changing && moved.includes(&file_id) {
                 continue;
             }
-            let Some(to) = destination.for_file().await else {
-                return;
-            };
+            let to = tried
+                .destination
+                .clone()
+                .or(active)
+                .expect("selected file has a destination");
             let fresh = !changing
                 && born_after
                     .as_ref()
@@ -232,8 +260,11 @@ impl QueueOffloader {
                     }
                 }
                 Outcome::Later(tried) => {
+                    let was_empty = later.is_empty();
                     later.insert(file_id, tried);
-                    retry_at = Instant::now() + RETRY_DELAY;
+                    if was_empty {
+                        retry_at = Instant::now() + RETRY_DELAY;
+                    }
                 }
                 Outcome::Gone => {}
             }
@@ -408,6 +439,7 @@ enum Outcome {
 struct Tried {
     attempt: u32,
     first_put: Option<Instant>,
+    destination: Option<Arc<Layer>>,
 }
 
 enum Destination {
@@ -416,15 +448,20 @@ enum Destination {
 }
 
 impl Destination {
-    async fn for_file(&mut self) -> Option<Arc<Layer>> {
+    fn current(&self) -> Option<Arc<Layer>> {
         match self {
             Self::Fixed(to) => Some(to.clone()),
-            Self::Changing(updates) => updates
-                .wait_for(Option::is_some)
-                .await
-                .ok()
-                .and_then(|current| current.clone()),
+            Self::Changing(updates) => updates.borrow().clone(),
         }
+    }
+
+    async fn changed(&mut self) {
+        if let Self::Changing(updates) = self
+            && updates.changed().await.is_ok()
+        {
+            return;
+        }
+        std::future::pending::<()>().await;
     }
 }
 
@@ -600,6 +637,7 @@ impl QueueOffloaderWorker {
         let Tried {
             mut attempt,
             mut first_put,
+            ..
         } = tried;
         let mut remote_failures: u32 = 0;
         // A failed PUT can still have landed, so every later try looks first.
@@ -669,12 +707,13 @@ impl QueueOffloaderWorker {
                             file_id, e
                         );
                     }
-                    if !changing || first_put.is_none() {
-                        return Outcome::Later(Tried { attempt, first_put });
-                    }
-                    tokio::time::sleep(RETRY_DELAY).await;
+                    return Outcome::Later(Tried {
+                        attempt,
+                        first_put,
+                        destination: (changing && first_put.is_some()).then_some(to),
+                    });
                 }
-                OffloadError::RemoteError(e) if changing && first_put.is_none() => {
+                OffloadError::RemoteError(e) if changing => {
                     attempt = attempt.saturating_add(1);
                     if attempt.is_power_of_two() {
                         warn!(
@@ -685,7 +724,11 @@ impl QueueOffloaderWorker {
                             e
                         );
                     }
-                    return Outcome::Later(Tried { attempt, first_put });
+                    return Outcome::Later(Tried {
+                        attempt,
+                        first_put,
+                        destination: first_put.map(|_| to),
+                    });
                 }
                 OffloadError::RemoteError(e) => {
                     remote_failures = remote_failures.saturating_add(1);
