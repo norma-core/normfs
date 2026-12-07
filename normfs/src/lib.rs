@@ -46,7 +46,8 @@ use offload::disk_monitor::DiskMonitor;
 pub use offload::disk_monitor::DiskMonitorConfig;
 
 pub use crate::config::{
-    ConfigError, Drainer, Persist, PoolKind, QueueConfig, QueueMode, QueueSettings,
+    ConfigError, Drainer, LocalPersistence, Persist, PoolKind, QueueConfig, QueueMode,
+    QueueSettings,
 };
 
 pub use system::SYSTEM_QUEUE;
@@ -80,6 +81,12 @@ impl FileRoom {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Handoff {
+    Draining,
+    Restarting,
+}
+
 pub struct NormFS {
     path: std::path::PathBuf,
     lock_key: std::path::PathBuf,
@@ -97,6 +104,9 @@ pub struct NormFS {
     memory_pointer_task: JoinHandle<()>,
     crypto_ctx: Arc<CryptoContext>,
     settings: NormFsSettings,
+    queue_settings: Arc<RwLock<QueueSettings>>,
+    persistence_gate: tokio::sync::RwLock<()>,
+    handoffs: std::sync::Mutex<HashMap<QueueId, Handoff>>,
     reader_fsm: reader_fsm::ReaderFSM,
     queue_resolver: normfs_types::QueueIdResolver,
     queue_init_locks: RwLock<HashMap<QueueId, Arc<Mutex<()>>>>,
@@ -626,7 +636,7 @@ pub(crate) struct Placer {
     mem: Arc<mem::MemStore>,
     wal: Arc<WalStore>,
     memory_pointers: Arc<memory_pointers::MemoryPointers>,
-    queue_settings: Arc<QueueSettings>,
+    queue_settings: Arc<RwLock<QueueSettings>>,
 }
 
 impl Placer {
@@ -642,6 +652,8 @@ impl Placer {
     ) -> Result<(), Error> {
         let handed = match self
             .queue_settings
+            .read()
+            .unwrap()
             .get_config(queue.as_str())
             .persist
             .drainer()
@@ -941,11 +953,12 @@ impl NormFS {
             ))
         });
 
+        let queue_settings = Arc::new(RwLock::new(settings.queue_settings.clone()));
         let placer = Placer {
             mem: mem.clone(),
             wal: wal.clone(),
             memory_pointers: memory_pointers.clone(),
-            queue_settings: Arc::new(settings.queue_settings.clone()),
+            queue_settings: queue_settings.clone(),
         };
         let normfs = Self {
             path: path.clone(),
@@ -962,6 +975,9 @@ impl NormFS {
             lock_key,
             crypto_ctx,
             settings: settings.clone(),
+            queue_settings,
+            persistence_gate: Default::default(),
+            handoffs: Default::default(),
             reader_fsm,
             queue_resolver,
             queue_init_locks: RwLock::new(HashMap::new()),
@@ -1011,6 +1027,112 @@ impl NormFS {
         let _write = self.writes.enter()?;
         self.disk_monitor.set_limit(limit).await;
         Ok(())
+    }
+
+    /// The persistence used by queues that have no matching rule.
+    pub fn default_persistence(&self) -> Persist {
+        self.queue_settings.read().unwrap().default_config.persist
+    }
+
+    /// Switches the default local writer, preserving the cloud offload policy
+    /// and explicit queue rules. Writes wait while open default queues drain
+    /// and reopen. A storage error can leave a queue paused; a subsequent
+    /// update or ensure-for-write retries its handoff.
+    pub async fn set_local_persistence(&self, mode: LocalPersistence) -> Result<(), Error> {
+        let _write = self.writes.enter()?;
+        let _exclusive = self.persistence_gate.write().await;
+        let old = self.default_persistence();
+        if !old.store {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "live local persistence requires a local-store default",
+            )
+            .into());
+        }
+
+        let pending: Vec<_> = self.handoffs.lock().unwrap().keys().cloned().collect();
+        for queue in pending {
+            self.finish_handoff(&queue).await?;
+        }
+
+        let next = mode.apply(old);
+        if old == next {
+            return Ok(());
+        }
+        let mut queues = Vec::new();
+        for queue in self.mem.queue_ids() {
+            let uses_default = self
+                .queue_settings
+                .read()
+                .unwrap()
+                .uses_default(queue.as_str());
+            if queue == self.system_queue
+                || self.mem.is_closed(&queue)
+                || !uses_default
+                || !self.has_writer(&queue).await
+            {
+                continue;
+            }
+            self.handoffs
+                .lock()
+                .unwrap()
+                .insert(queue.clone(), Handoff::Draining);
+            self.drain_handoff(&queue).await?;
+            queues.push(queue);
+        }
+
+        self.queue_settings.write().unwrap().default_config.persist = next;
+
+        for queue in &queues {
+            self.finish_handoff(queue).await?;
+        }
+        Ok(())
+    }
+
+    async fn drain_handoff(&self, queue: &QueueId) -> Result<(), Error> {
+        self.mem.pause_appends(queue).await;
+        self.unfinished_starts.lock().unwrap().remove(queue);
+        let config = self.get_config_for_queue(queue);
+        self.close_writer(queue, config.persist.drainer()).await?;
+
+        // A cancelled WAL close can still be completing on its worker.
+        if (config.persist.wal && self.mem.pool(queue).is_some_and(|pool| pool.has_drainer()))
+            || self.mem.get_last_id(queue).flatten().is_some_and(|last| {
+                last.to_u64()
+                    .ok()
+                    .is_none_or(|id| !self.mem.is_durable_below(queue, id.saturating_add(1)))
+            })
+        {
+            return Err(WalError::CloseIncomplete.into());
+        }
+        self.mem.reset_drained_pool(queue, config.pool);
+        self.handoffs
+            .lock()
+            .unwrap()
+            .insert(queue.clone(), Handoff::Restarting);
+        Ok(())
+    }
+
+    fn handoff_pending(&self, queue: &QueueId) -> bool {
+        self.handoffs.lock().unwrap().contains_key(queue)
+    }
+
+    async fn finish_handoff(&self, queue: &QueueId) -> Result<bool, Error> {
+        let handoff = self.handoffs.lock().unwrap().get(queue).copied();
+        let Some(handoff) = handoff else {
+            return Ok(false);
+        };
+        if matches!(handoff, Handoff::Draining) {
+            self.drain_handoff(queue).await?;
+        }
+        if self.has_writer(queue).await {
+            self.finish_start(queue).await?;
+        } else {
+            self.start_queue(queue, QueueMode { readonly: false })
+                .await?;
+        }
+        self.handoffs.lock().unwrap().remove(queue);
+        Ok(true)
     }
 
     pub fn get_instance_id(&self) -> &str {
@@ -1072,6 +1194,7 @@ impl NormFS {
     }
 
     pub async fn ensure_queue_exists_for_read(&self, queue: &QueueId) -> Result<(), Error> {
+        let _persistence = self.persistence_gate.read().await;
         refuse_bad_name(queue)?;
         let queue_lock = self.queue_init_lock(queue);
         let _guard = queue_lock.lock().await;
@@ -1095,6 +1218,7 @@ impl NormFS {
     pub async fn ensure_queue_exists_for_write(&self, queue: &QueueId) -> Result<(), Error> {
         refuse_bad_name(queue)?;
         let _write = self.writes.enter()?;
+        let _persistence = self.persistence_gate.read().await;
         let queue_lock = self.queue_init_lock(queue);
         let _guard = queue_lock.lock().await;
 
@@ -1111,12 +1235,11 @@ impl NormFS {
             self.reopen_queue(queue).await?;
         }
 
+        if self.finish_handoff(queue).await? {
+            return Ok(());
+        }
         let queue_exists = self.mem.get_last_id(queue).is_some();
-        let has_writer = match self.persist_for(queue).drainer() {
-            Drainer::None => true,
-            Drainer::Wal => self.wal.has_writer(queue).await,
-            Drainer::Page => self.store.has_page_writer(queue),
-        };
+        let has_writer = self.has_writer(queue).await;
 
         if queue_exists && has_writer {
             return self.finish_start(queue).await;
@@ -1129,6 +1252,14 @@ impl NormFS {
         }
 
         self.start_queue(queue, QueueMode { readonly: false }).await
+    }
+
+    async fn has_writer(&self, queue: &QueueId) -> bool {
+        match self.persist_for(queue).drainer() {
+            Drainer::None => true,
+            Drainer::Wal => self.wal.has_writer(queue).await,
+            Drainer::Page => self.store.has_page_writer(queue),
+        }
     }
 
     /// Undoes a close so the queue can be started for write. The marker goes
@@ -1157,7 +1288,10 @@ impl NormFS {
     }
 
     fn get_config_for_queue(&self, queue: &QueueId) -> QueueConfig {
-        self.settings.queue_settings.get_config(&queue.to_string())
+        self.queue_settings
+            .read()
+            .unwrap()
+            .get_config(queue.as_str())
     }
 
     pub(crate) fn stores_compressed(&self, queue: &QueueId) -> bool {
@@ -1179,9 +1313,14 @@ impl NormFS {
         let wal = &self.wal;
         let store = &self.store;
 
-        // Query WAL and Store only (S3 is too slow for recovery)
-        let (wal_file_id, store_file_id) =
-            tokio::join!(wal.find_last_file_id(queue), store.find_last_file_id(queue));
+        let (wal_file_id, store_file_id) = if self.handoff_pending(queue) {
+            // The writer just queued its last WAL for migration. Look in
+            // the store second because migration publishes before unlinking.
+            let wal_id = wal.find_last_file_id(queue).await;
+            (wal_id, store.find_last_file_id(queue).await)
+        } else {
+            tokio::join!(wal.find_last_file_id(queue), store.find_last_file_id(queue))
+        };
 
         // Log results from each source individually
         match &wal_file_id {
@@ -1526,10 +1665,18 @@ impl NormFS {
         // branch below hands its id to a writer that truncates a `.wal` or
         // renames a `.store` over it. Both sources are asked: in store mode
         // the latest file is a store file the WAL has never seen.
-        let (wal_end, store_end) = tokio::join!(
-            self.wal.get_file_end(queue, &latest_file_id),
-            self.store.get_file_end(queue, &latest_file_id)
-        );
+        let (wal_end, store_end) = if self.handoff_pending(queue) {
+            let wal_end = self.wal.get_file_end(queue, &latest_file_id).await;
+            (
+                wal_end,
+                self.store.get_file_end(queue, &latest_file_id).await,
+            )
+        } else {
+            tokio::join!(
+                self.wal.get_file_end(queue, &latest_file_id),
+                self.store.get_file_end(queue, &latest_file_id)
+            )
+        };
         let unreadable = match (&wal_end, &store_end) {
             (Err(e), _) => Some(format!("{e:?}")),
             (_, Err(e)) => Some(format!("{e:?}")),
@@ -1824,6 +1971,9 @@ impl NormFS {
     ) -> Result<(UintN, normfs_wal::WalHeader, Option<UintN>, bool), Error> {
         let (mut file_id, mut header, mut last_id) = self.continue_queue(queue).await?;
 
+        if self.handoff_pending(queue) {
+            last_id = last_id.max(self.mem.get_last_id(queue).flatten());
+        }
         let cloud = self.cloud_landed(queue, persist).await?;
         if let Some((last, file)) = cloud.landed {
             if file >= file_id {
@@ -2118,6 +2268,7 @@ impl NormFS {
         self.refuse_reserved(queue)?;
         let _timer = read_wait::WriteTimer::start(queue, 1);
         let _write = self.writes.enter()?;
+        let _persistence = self.persistence_gate.read().await;
         if self.mem.is_closed(queue) {
             return Err(Error::QueueClosed);
         }
@@ -2181,6 +2332,10 @@ impl NormFS {
     ) -> Result<UintN, Error> {
         self.refuse_reserved(queue)?;
         let _write = self.writes.enter()?;
+        let _persistence = self
+            .persistence_gate
+            .try_read()
+            .map_err(|_| Error::WouldBlock)?;
         if self.mem.is_closed(queue) {
             return Err(Error::QueueClosed);
         }
@@ -2227,6 +2382,7 @@ impl NormFS {
         self.refuse_reserved(queue)?;
         let _timer = read_wait::WriteTimer::start(queue, data.len() as u64);
         let _write = self.writes.enter()?;
+        let _persistence = self.persistence_gate.read().await;
         if data.is_empty() {
             return Ok(Vec::new());
         }
@@ -2275,6 +2431,7 @@ impl NormFS {
     /// nothing to do -- records reach the file within `write_interval` --
     /// and a memory queue has nowhere to land.
     pub async fn flush_queue(&self, queue: &QueueId) -> Result<(), Error> {
+        let _persistence = self.persistence_gate.read().await;
         match self.persist_for(queue).drainer() {
             Drainer::Page => Ok(self.store.flush_page_writer(queue).await?),
             Drainer::Wal | Drainer::None => Ok(()),
@@ -2352,6 +2509,7 @@ impl NormFS {
         refuse_bad_name(queue)?;
         self.refuse_reserved(queue)?;
         let _write = self.writes.enter()?;
+        let _persistence = self.persistence_gate.read().await;
         let queue_lock = self.queue_init_lock(queue);
         let _guard = queue_lock.lock().await;
         self.close_locked(queue).await
@@ -2387,15 +2545,7 @@ impl NormFS {
         self.unfinished_starts.lock().unwrap().remove(queue);
 
         let drainer = self.persist_for(queue).drainer();
-        match drainer {
-            Drainer::Wal => self.wal.close_writer(queue).await?,
-            Drainer::Page => {
-                if !self.store.close_page_writer(queue).await {
-                    return Err(Error::Wal(WalError::CloseIncomplete));
-                }
-            }
-            Drainer::None => {}
-        }
+        self.close_writer(queue, drainer).await?;
 
         // The marker certifies everything accepted is on disk. Records a
         // failed flush stranded stay in the WAL file for recovery, and a
@@ -2416,10 +2566,24 @@ impl NormFS {
         self.memory_pointers.settle_landed_queue(queue);
         let last_id = self.mem.closed_last_id(queue);
         self.mem.close_queue(queue);
+        self.handoffs.lock().unwrap().remove(queue);
         self.events.emit(SystemEvent::QueueClosed {
             queue: queue.clone(),
             last_id,
         });
+        Ok(())
+    }
+
+    async fn close_writer(&self, queue: &QueueId, drainer: Drainer) -> Result<(), Error> {
+        match drainer {
+            Drainer::Wal => self.wal.close_writer(queue).await?,
+            Drainer::Page => {
+                if !self.store.close_page_writer(queue).await {
+                    return Err(Error::Wal(WalError::CloseIncomplete));
+                }
+            }
+            Drainer::None => {}
+        }
         Ok(())
     }
 

@@ -265,16 +265,40 @@ impl MemQueue {
         accepting: bool,
     ) -> Self {
         let page_size = arena.page_size();
-        let first_entry_id = last_id
-            .as_ref()
-            .map_or(0, |id| id_to_u64(id).wrapping_add(1));
+        let pool = Self::allocate_pool(last_id.as_ref(), arena, ring_id, pages, label);
+        MemQueue {
+            pages: pool.page_count(),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            accepting: std::sync::atomic::AtomicBool::new(accepting),
+            inner: RwLock::new(Inner {
+                pool: Some(pool),
+                last_id,
+                last_acked_id: None,
+            }),
+            page_size,
+            evicts,
+            append_gate: tokio::sync::Mutex::new(()),
+            subscribers: Mutex::new(HashMap::new()),
+            next_subscriber_id: Mutex::new(0),
+        }
+    }
+
+    fn allocate_pool(
+        last_id: Option<&UintN>,
+        arena: &Arc<WalArena>,
+        ring_id: u64,
+        pages: usize,
+        label: &QueueId,
+    ) -> Arc<PagePool> {
+        let page_size = arena.page_size();
+        let first_entry_id = last_id.map_or(0, |id| id_to_u64(id).wrapping_add(1));
         let want = pages.clamp(MEM_MIN_PAGES_PER_QUEUE, MEM_MAX_PAGES);
 
         let reserved = arena
             .reserve(want, ring_id, first_entry_id)
             .or_else(|| arena.reserve(MEM_MIN_PAGES_PER_QUEUE, ring_id, first_entry_id));
 
-        let pool = match reserved {
+        match reserved {
             Some(range) => {
                 arena.set_label(ring_id, label.to_string());
                 Arc::new(PagePool::new_in(
@@ -301,22 +325,6 @@ impl MemQueue {
                     first_entry_id,
                 ))
             }
-        };
-
-        MemQueue {
-            pages: pool.page_count(),
-            closed: std::sync::atomic::AtomicBool::new(false),
-            accepting: std::sync::atomic::AtomicBool::new(accepting),
-            inner: RwLock::new(Inner {
-                pool: Some(pool),
-                last_id,
-                last_acked_id: None,
-            }),
-            page_size,
-            evicts,
-            append_gate: tokio::sync::Mutex::new(()),
-            subscribers: Mutex::new(HashMap::new()),
-            next_subscriber_id: Mutex::new(0),
         }
     }
 
@@ -1270,6 +1278,40 @@ impl MemStore {
         if let Some(q) = q.filter(|q| !q.accepting.load(Ordering::Acquire)) {
             q.set_accepting(true).await;
         }
+    }
+
+    pub fn queue_ids(&self) -> Vec<QueueId> {
+        self.queues.read().unwrap().keys().cloned().collect()
+    }
+
+    pub async fn pause_appends(&self, queue: &QueueId) {
+        let q = self.queues.read().unwrap().get(queue).cloned();
+        if let Some(q) = q {
+            q.set_accepting(false).await;
+        }
+    }
+
+    /// The new writer starts counting files at epoch zero. A new ring gives
+    /// it that origin without losing the queue's id bound or subscriptions.
+    pub fn reset_drained_pool(&self, queue: &QueueId, kind: PoolKind) {
+        let queues = self.queues.read().unwrap();
+        let q = &queues[queue];
+        let mut inner = q.inner.write().unwrap();
+        if let Some(old) = inner.pool.take().and_then(Arc::into_inner) {
+            old.release_to_arena();
+        }
+        let arena = match kind {
+            PoolKind::Active => &self.arena,
+            PoolKind::Passive => &self.passive_arena,
+        };
+        let ring_id = self.next_ring_id.fetch_add(1, Ordering::Relaxed);
+        inner.pool = Some(MemQueue::allocate_pool(
+            inner.last_id.as_ref(),
+            arena,
+            ring_id,
+            q.pages,
+            queue,
+        ));
     }
 
     fn start(

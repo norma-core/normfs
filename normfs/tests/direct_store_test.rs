@@ -553,3 +553,59 @@ async fn an_unreadable_latest_store_file_is_not_written_over() {
         .to_file_path(store.to_str().unwrap(), "store")
         .exists());
 }
+
+#[tokio::test]
+async fn live_persistence_switches_drain_both_writers_and_keep_ids_and_subscribers() {
+    use normfs::LocalPersistence;
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let default = QueueConfig::active();
+    let config = QueueSettings::new(vec![("**/pinned".into(), default)], default).unwrap();
+    let fs = open(temp.path(), settings(config)).await;
+    let queue = fs.resolve("live");
+    let pinned = fs.resolve("pinned");
+    fs.ensure_queue_exists_for_write(&queue).await.unwrap();
+    fs.ensure_queue_exists_for_write(&pinned).await.unwrap();
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let subscriber = fs
+        .subscribe(
+            &queue,
+            Box::new(move |entries| entries.iter().all(|(id, _)| tx.send(id.clone()).is_ok())),
+        )
+        .unwrap();
+    write(&fs, &queue, 1).await;
+    let old_room = fs.file_room(&queue).unwrap();
+
+    fs.set_local_persistence(LocalPersistence::Store)
+        .await
+        .unwrap();
+    assert_eq!(fs.default_persistence(), Persist::STORE);
+    assert!(!old_room.same_file(&fs.file_room(&queue).unwrap()));
+    assert!(!files_with(&pinned.to_fs_path(temp.path()), "wal").is_empty());
+    assert_eq!(read_all(&fs, &queue, 0, 1).await.len(), 1);
+    write(&fs, &queue, 1).await;
+
+    fs.set_local_persistence(LocalPersistence::WalStore)
+        .await
+        .unwrap();
+    assert_eq!(fs.default_persistence(), Persist::WAL_STORE);
+    assert_eq!(read_all(&fs, &queue, 0, 2).await.len(), 2);
+    write(&fs, &queue, 1).await;
+    for id in 0..3u64 {
+        assert_eq!(rx.try_recv().unwrap(), UintN::from(id));
+    }
+    fs.unsubscribe(&queue, subscriber);
+    fs.close().await.unwrap();
+    drop(fs);
+
+    let fs = open(temp.path(), store_settings()).await;
+    fs.ensure_queue_exists_for_write(&queue).await.unwrap();
+    assert_eq!(read_all(&fs, &queue, 0, 3).await.len(), 3);
+    let id = fs
+        .enqueue(&queue, Bytes::from_static(b"after restart"))
+        .await
+        .unwrap();
+    assert_eq!(id, UintN::from(3u64));
+    fs.close().await.unwrap();
+}
