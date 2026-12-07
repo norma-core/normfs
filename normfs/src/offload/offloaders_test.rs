@@ -172,6 +172,7 @@ async fn eviction_keeps_a_wal_file_a_later_landing_overtook() {
         None,
         Arc::new(DiskUsage::default()),
         events::discard(),
+        Some(50),
     )
     .await
     .unwrap();
@@ -243,6 +244,7 @@ async fn empty_wal_files_below_moved_files_do_not_stop_eviction() {
         None,
         Arc::new(DiskUsage::default()),
         events::discard(),
+        Some(50),
     )
     .await
     .unwrap();

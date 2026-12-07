@@ -45,6 +45,7 @@ async fn the_tracked_size_follows_completions_and_deletions() {
         Some(forget),
         Arc::new(DiskUsage::default()),
         events::discard(),
+        Some(250),
     )
     .await
     .unwrap();
@@ -69,7 +70,7 @@ async fn the_tracked_size_follows_completions_and_deletions() {
     );
 
     let monitors = monitor.monitors.read().await;
-    let queue_monitor = monitors.get(&queue).unwrap();
+    let queue_monitor = monitors.queues.get(&queue).unwrap();
     assert_eq!(queue_monitor.get_queue_size().await.unwrap(), 200);
 
     // A file nobody reported is not counted: the directory is not walked.
@@ -165,9 +166,16 @@ async fn a_file_published_after_the_scan_is_not_counted_again_by_a_rescan() {
         write_store_file(root, &queue, id, 100);
     }
     let usage = Arc::new(DiskUsage::default());
-    let monitor = DiskMonitor::new(test_fs(), root, None, usage.clone(), events::discard())
-        .await
-        .unwrap();
+    let monitor = DiskMonitor::new(
+        test_fs(),
+        root,
+        None,
+        usage.clone(),
+        events::discard(),
+        Some(300),
+    )
+    .await
+    .unwrap();
     monitor
         .add_queue(
             &queue,
@@ -195,11 +203,11 @@ async fn a_file_published_after_the_scan_is_not_counted_again_by_a_rescan() {
         .await
         .unwrap();
     let monitors = monitor.monitors.read().await;
-    let queue_monitor = monitors.get(&queue).unwrap();
+    let queue_monitor = monitors.queues.get(&queue).unwrap();
     queue_monitor.rescan_store().await.unwrap();
     drop(monitors);
     let monitors = monitor.monitors.read().await;
-    let queue_monitor = monitors.get(&queue).unwrap();
+    let queue_monitor = monitors.queues.get(&queue).unwrap();
     assert_eq!(queue_monitor.get_queue_size().await.unwrap(), 300);
     queue_monitor.check_and_cleanup(false).await.unwrap();
     for id in 1..=3 {
@@ -699,4 +707,52 @@ fn the_store_count_left_carries_over_full_event_batches() {
     assert_eq!(eviction.stop, Stop::Freed);
     assert_eq!(eviction.events.len(), 66);
     assert!(!wal.exists());
+}
+
+#[tokio::test]
+async fn a_live_limit_wakes_cleanup_for_a_queue_opened_without_a_limit() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let root = temp.path();
+    let queue = QueueIdResolver::new("inst").resolve("cam");
+    for id in 1..=4 {
+        write_store_file(root, &queue, id, 100);
+    }
+
+    let monitor = DiskMonitor::new(
+        test_fs(),
+        root,
+        None,
+        Arc::new(DiskUsage::default()),
+        events::discard(),
+        None,
+    )
+    .await
+    .unwrap();
+    monitor
+        .add_queue(
+            &queue,
+            DiskMonitorConfig {
+                max_size: 250,
+                check_interval: Duration::from_secs(60),
+                wal_settings: WalSettings {
+                    max_file_size: 10,
+                    ..Default::default()
+                },
+                offload: false,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(store_file_exists(root, &queue, 1));
+    monitor.set_limit(Some(250)).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while store_file_exists(root, &queue, 2) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    monitor.set_limit(None).await;
+    assert!(store_file_exists(root, &queue, 3));
 }

@@ -87,7 +87,7 @@ pub struct NormFS {
     wal: Arc<WalStore>,
     store: Arc<PersistStore>,
     mem: Arc<mem::MemStore>,
-    disk_monitor: Option<Arc<DiskMonitor>>,
+    disk_monitor: DiskMonitor,
     /// `None` without a bucket.
     offloaders: Option<Arc<offload::offloaders::Offloaders>>,
     cloud: Option<Arc<Layer>>,
@@ -864,33 +864,21 @@ impl NormFS {
             None
         };
 
-        // Initialize disk monitor if enabled
         let store_arc = Arc::new(store);
-
-        let disk_monitor = if settings.max_disk_usage_per_queue.is_some() {
-            log::debug!(target: "normfs", "Disk monitor enabled, creating disk monitor instance");
-            let store = store_arc.clone();
-            let forget_range: offload::disk_monitor::ForgetRange =
-                Arc::new(move |queue, file_id| store.forget_file_range(queue, file_id));
-            match DiskMonitor::new(
-                fs.clone(),
-                &path,
-                Some(forget_range),
-                store_arc.disk_usage(),
-                events.clone(),
-            )
-            .await
-            {
-                Ok(monitor) => Some(Arc::new(monitor)),
-                Err(e) => {
-                    log::error!(target: "normfs", "Failed to create disk monitor: {}", e);
-                    return Err(e);
-                }
-            }
-        } else {
-            log::info!(target: "normfs", "Disk monitor disabled");
-            None
-        };
+        let monitored_store = store_arc.clone();
+        let forget_range: offload::disk_monitor::ForgetRange =
+            Arc::new(move |queue, file_id| monitored_store.forget_file_range(queue, file_id));
+        let disk_monitor = DiskMonitor::new(
+            fs.clone(),
+            &path,
+            Some(forget_range),
+            store_arc.disk_usage(),
+            events.clone(),
+            settings
+                .max_disk_usage_per_queue
+                .map(|limit| limit as usize),
+        )
+        .await?;
 
         let offloaders = cloud.clone().map(|to| {
             Arc::new(offload::offloaders::Offloaders::new(
@@ -996,6 +984,33 @@ impl NormFS {
                 .run(system, system_rx, max_record, normfs.placer.clone());
         }
         Ok(normfs)
+    }
+
+    fn disk_monitor_config(&self, max_size: usize, offload: bool) -> DiskMonitorConfig {
+        DiskMonitorConfig {
+            max_size,
+            check_interval: Duration::from_secs(60),
+            wal_settings: self.settings.wal_settings.clone(),
+            offload,
+        }
+    }
+
+    /// The current per-queue WAL and store retention threshold in bytes.
+    pub async fn max_disk_usage_per_queue(&self) -> Option<u64> {
+        self.disk_monitor.limit().await.map(|limit| limit as u64)
+    }
+
+    /// Changes retention for open and future queues. `None` disables eviction.
+    /// A finite limit must hold at least three maximum-sized WAL files.
+    /// Cleanup runs in the background and honors the existing offload bounds.
+    pub async fn set_max_disk_usage_per_queue(&self, limit: Option<u64>) -> Result<(), Error> {
+        let limit = limit.map(|limit| limit as usize);
+        if let Some(limit) = limit {
+            self.disk_monitor_config(limit, false).validate()?;
+        }
+        let _write = self.writes.enter()?;
+        self.disk_monitor.set_limit(limit).await;
+        Ok(())
     }
 
     pub fn get_instance_id(&self) -> &str {
@@ -2076,20 +2091,11 @@ impl NormFS {
 
         // The disk monitor watches local store files; a cloud-direct queue
         // has none.
-        if let (Some(disk_monitor), Some(max_size), true) = (
-            &self.disk_monitor,
-            self.settings.max_disk_usage_per_queue,
-            persist.store,
-        ) {
-            let config = DiskMonitorConfig {
-                max_size: max_size as usize,
-                check_interval: Duration::from_secs(10), // Default check interval
-                wal_settings: self.settings.wal_settings.clone(),
-                offload: persist.cloud,
-            };
-
-            disk_monitor.add_queue(queue, config, offloader).await?;
-            log::info!(target: "normfs", "Added queue '{}' to disk monitor with max_size: {}", queue.short(), max_size);
+        if persist.store {
+            let config = self.disk_monitor_config(0, persist.cloud);
+            self.disk_monitor
+                .add_queue(queue, config, offloader)
+                .await?;
         }
 
         log::info!(target: "normfs", "Queue '{}' started successfully, last_entry_id: {:?}", queue.short(), start.last_id);
