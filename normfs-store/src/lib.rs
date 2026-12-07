@@ -44,6 +44,8 @@ pub use store_file::SealedFile;
 #[cfg(test)]
 mod backend_test;
 #[cfg(test)]
+mod compression_test;
+#[cfg(test)]
 mod offloader_test;
 #[cfg(test)]
 mod page_writer_test;

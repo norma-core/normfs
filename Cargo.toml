@@ -26,9 +26,9 @@ homepage = "https://normacore.dev"
 [workspace.dependencies]
 # Shared dependencies across workspace
 tokio = { version = "1.54.1", features = ["full"] }
-bytes = "1.11"
-prost = "0.12"
-log = "0.4.28"
+bytes = "1.12.2"
+prost = "0.14.6"
+log = "0.4.35"
 
 # Internal workspace crates
 uintn = { version = "0.5.0", path = "uintn-rs" }
@@ -42,6 +42,6 @@ normfs-fs = { version = "0.5.0", path = "normfs-fs" }
 normfs = { version = "0.5.0", path = "normfs" }
 
 # Dev dependencies
-tempfile = "3.25"
-criterion = "0.5"
-env_logger = "0.11"
+tempfile = "3.27.0"
+criterion = "0.8.2"
+env_logger = "0.11.12"

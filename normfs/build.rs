@@ -58,11 +58,6 @@ fn main() -> Result<()> {
         manifest_dir.join("c/src/response.c"),
         manifest_dir.join("c/src/walk.c"),
     ];
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        println!("cargo:rustc-link-lib=ntdll");
-        println!("cargo:rustc-link-lib=ws2_32");
-    }
-
     println!("cargo:rerun-if-changed={}", include_dir.display());
     println!("cargo:rerun-if-changed={}", uintn_include_dir.display());
     println!("cargo:rerun-if-changed={}", fs_include_dir.display());
@@ -79,6 +74,11 @@ fn main() -> Result<()> {
         .include(&gremlin_dir)
         .opt_level(3)
         .compile("normfs_c");
+
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rustc-link-lib=ntdll");
+        println!("cargo:rustc-link-lib=ws2_32");
+    }
 
     Ok(())
 }

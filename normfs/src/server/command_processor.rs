@@ -38,11 +38,9 @@ fn get_monotonic_stamp_ns() -> u64 {
             return 0;
         }
 
-        let nanos = (ts.tv_sec as u64)
+        (ts.tv_sec as u64)
             .saturating_mul(1_000_000_000)
-            .saturating_add(ts.tv_nsec as u64);
-
-        nanos
+            .saturating_add(ts.tv_nsec as u64)
     }
 }
 

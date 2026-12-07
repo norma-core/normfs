@@ -1,4 +1,6 @@
 mod crypto;
+#[cfg(test)]
+mod crypto_test;
 mod seed;
 mod signature;
 

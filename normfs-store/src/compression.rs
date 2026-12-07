@@ -5,11 +5,10 @@
 pub fn zstd_compress(data: &[u8]) -> Result<Vec<u8>, std::io::Error> {
     #[cfg(feature = "pure-rust")]
     {
-        // Use Best compression level (roughly level 11)
-        return Ok(ruzstd::encoding::compress_to_vec(
+        Ok(ruzstd::encoding::compress_to_vec(
             data,
-            ruzstd::encoding::CompressionLevel::Best,
-        ));
+            ruzstd::encoding::CompressionLevel::Fastest,
+        ))
     }
 
     #[cfg(all(feature = "c-libs", not(feature = "pure-rust")))]
@@ -28,15 +27,12 @@ pub fn zstd_compress(data: &[u8]) -> Result<Vec<u8>, std::io::Error> {
 
 /// One zstd frame at `level` with the library's default window, so a small
 /// decoder (fzstd, klauspost) reads it.
+/// The pure-Rust backend uses ruzstd's only implemented compression level, `Fastest`.
 pub fn zstd_compress_at(data: &[u8], level: i32) -> Result<Vec<u8>, std::io::Error> {
     #[cfg(feature = "pure-rust")]
     {
-        // ruzstd 0.8 implements only Fastest; the others panic.
         let _ = level;
-        return Ok(ruzstd::encoding::compress_to_vec(
-            data,
-            ruzstd::encoding::CompressionLevel::Fastest,
-        ));
+        zstd_compress(data)
     }
 
     #[cfg(all(feature = "c-libs", not(feature = "pure-rust")))]
@@ -65,10 +61,10 @@ pub fn zstd_decompress(data: &[u8]) -> Result<Vec<u8>, std::io::Error> {
     {
         use std::io::Read;
         let mut decoder = ruzstd::decoding::StreamingDecoder::new(data)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("{:?}", e)))?;
+            .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
         let mut decompressed = Vec::new();
         decoder.read_to_end(&mut decompressed)?;
-        return Ok(decompressed);
+        Ok(decompressed)
     }
 
     #[cfg(all(feature = "c-libs", not(feature = "pure-rust")))]

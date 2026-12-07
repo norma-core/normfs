@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use normfs_types::events::{self, SystemEvent, SystemEvents};
 use normfs_types::{DataSource, QueueIdResolver, ReadEntry};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{mpsc, Mutex as AsyncMutex, Semaphore};
 use uintn::UintN;
 
 use super::command_processor::{encoded_with, RawReport, PEAK};
@@ -12,7 +12,7 @@ use crate::proto::Encoding;
 use crate::read_wait::ReadWait;
 
 // Other blocking compressions would corrupt the process-wide peak counter's cap check.
-static BLOCKING_TEST: Mutex<()> = Mutex::new(());
+static BLOCKING_TEST: AsyncMutex<()> = AsyncMutex::const_new(());
 
 /// Events, entries and bytes reported as sent raw.
 #[derive(Default)]
@@ -44,7 +44,7 @@ fn record(i: u64) -> Bytes {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn many_compressed_reads_share_one_cap_and_keep_order() {
-    let _exclusive = BLOCKING_TEST.lock().unwrap();
+    let _exclusive = BLOCKING_TEST.lock().await;
     const READS: u64 = 30;
     const ENTRIES: u64 = 20;
     const SLOTS: usize = 3;
@@ -112,7 +112,7 @@ async fn a_follow_keeps_draining_while_every_slot_is_taken() {
 
 #[test]
 fn a_follow_keeps_draining_past_a_stuck_compression() {
-    let _exclusive = BLOCKING_TEST.lock().unwrap();
+    let _exclusive = BLOCKING_TEST.blocking_lock();
     const ENTRIES: u64 = 2100;
     let rt = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)
@@ -280,7 +280,7 @@ async fn an_ended_read_reports_its_last_inline_compression() {
 
 #[test]
 fn an_ended_read_reports_its_last_blocking_compression() {
-    let _exclusive = BLOCKING_TEST.lock().unwrap();
+    let _exclusive = BLOCKING_TEST.blocking_lock();
     let rt = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)
         .enable_all()
