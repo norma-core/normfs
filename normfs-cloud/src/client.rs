@@ -100,18 +100,26 @@ impl CloudClient {
         })
     }
 
-    pub fn new_bearer(endpoint: url::Url, token: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new_bearer(
+        mut endpoint: url::Url,
+        token: &str,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         if !matches!(endpoint.scheme(), "http" | "https")
             || endpoint.host_str().is_none()
             || !endpoint.username().is_empty()
             || endpoint.password().is_some()
             || endpoint.query().is_some()
             || endpoint.fragment().is_some()
-            || !endpoint.path().ends_with('/')
             || token.is_empty()
             || !token.bytes().all(|b| b.is_ascii_graphic())
         {
             return Err(crate::errors::CloudError::InvalidBearerSettings.into());
+        }
+        if !endpoint.path().ends_with('/') {
+            endpoint
+                .path_segments_mut()
+                .map_err(|_| crate::errors::CloudError::InvalidBearerSettings)?
+                .push("");
         }
         let mut authorization = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| crate::errors::CloudError::InvalidBearerSettings)?;

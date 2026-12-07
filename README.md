@@ -240,20 +240,20 @@ use normfs::{BearerSettings, NormFsSettings};
 
 let mut settings = NormFsSettings::all_active();
 settings.cloud_settings = Some(BearerSettings {
-    endpoint: "https://cloud.normacore.dev/s/storage/v1/".into(),
+    endpoint: "https://cloud.normacore.dev/s/storage/v1".into(),
     token: configured_token,
     prefix: String::new(),
 }.into());
 ```
 
-The base URL must end in `/`, without URL credentials, query or fragment. HTTP
-is available for explicit private/local deployments; use HTTPS across untrusted
-networks. Authentication is only `Authorization: Bearer …`; redirects fail rather
-than forwarding the credential. A forbidden HEAD is an authorization error, not
-an absent file. Upload concurrency, streamed bodies, stall detection and remote
-size verification are shared with the S3 backend. Objects use a single PUT, so
-configure page/store sizes within the service's single-object upload limit.
-Invalid configured backends fail startup instead of silently disabling offload.
+NormFS adds a trailing slash to the base URL when needed. The URL must be free of
+credentials, query parameters, and fragments. Use HTTPS across untrusted networks.
+Explicit private or local deployments can use HTTP. Requests use the
+`Authorization: Bearer …` header and redirects fail. A forbidden HEAD returns an
+authorization error. Upload concurrency, streamed bodies, stall detection, and
+remote size verification are shared with the S3 backend. Objects use a single
+PUT, so configure page and store sizes within the service's upload limit.
+Live offload validates a destination before activating it.
 
 Rust callers upgrading the former `CloudSettings { … }` struct should use
 `S3Settings { … }.into()` at `NormFsSettings.cloud_settings`. `CloudClient` and
@@ -385,8 +385,12 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.4.12** — Active development, API may change before 1.0. The `dev` branch
+**v0.5.0** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.5.0 adds Bearer-authenticated cloud storage, live offload destination
+changes, and typed ML-DSA-65 signing. New store files use post-quantum
+authentication. Existing Ed25519 store files remain readable.
 
 Recent 0.4.x changes include:
 

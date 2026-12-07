@@ -30,7 +30,7 @@ impl fmt::Display for CloudError {
             CloudError::UintN(e) => write!(f, "UintN error: {}", e),
             CloudError::InvalidBearerSettings => write!(
                 f,
-                "Bearer storage requires an HTTP(S) base URL ending in /, without URL credentials/query/fragment, and a nonempty token"
+                "Bearer storage requires an HTTP(S) base URL without URL credentials/query/fragment, and a nonempty token"
             ),
             CloudError::InvalidObjectKey => write!(f, "invalid storage object key"),
             CloudError::ManagedBucket => {

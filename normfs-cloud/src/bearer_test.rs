@@ -166,7 +166,7 @@ async fn a_streamed_s3_create_signs_the_precondition() {
 async fn bearer_upload_range_listing_and_auth_failure_keep_one_credential_source() {
     let page1 = "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>next+page</NextContinuationToken><Contents><Key>prefix/one</Key><Size>4</Size></Contents></ListBucketResult>";
     let page2 = "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>prefix/two</Key><Size>5</Size></Contents></ListBucketResult>";
-    let (url, requests) = server(vec![
+    let (mut url, requests) = server(vec![
         response(200, ""),
         "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 100000\r\n\r\n".into(),
         response(206, "part"),
@@ -176,6 +176,8 @@ async fn bearer_upload_range_listing_and_auth_failure_keep_one_credential_source
         response(403, ""),
     ])
     .await;
+    url.path_segments_mut().unwrap().pop_if_empty();
+    assert_eq!(url.path(), "/s/storage/v1");
     let client = CloudClient::new_bearer(url, "test-only-token")
         .unwrap()
         .with_upload_limit(1)
@@ -245,6 +247,7 @@ async fn bearer_upload_range_listing_and_auth_failure_keep_one_credential_source
         .nth(1)
         .unwrap();
     let url = url::Url::parse(&format!("http://localhost{target}")).unwrap();
+    assert_eq!(url.path(), "/s/storage/v1/");
     let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
     assert_eq!(query.get("continuation-token").unwrap(), "next+page");
     assert_eq!(query.get("prefix").unwrap(), "prefix/");
@@ -284,7 +287,6 @@ async fn bearer_redirects_and_path_normalization_are_refused() {
 #[test]
 fn invalid_bearer_config_and_debug_never_echo_secrets() {
     for (url, token) in [
-        ("https://example.com/api", "secret-value"),
         ("ftp://example.com/api/", "secret-value"),
         ("https://secret-value@example.com/api/", "secret-value"),
         (
