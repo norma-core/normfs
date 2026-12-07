@@ -71,6 +71,22 @@ impl Default for Persist {
     }
 }
 
+/// How a local queue writes its store files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalPersistence {
+    WalStore,
+    Store,
+}
+
+impl LocalPersistence {
+    pub(crate) fn apply(self, persist: Persist) -> Persist {
+        Persist {
+            wal: self == Self::WalStore,
+            ..persist
+        }
+    }
+}
+
 /// What drains a queue's pool, which is what every write-side branch asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drainer {
@@ -248,6 +264,13 @@ impl QueueSettings {
             }
         }
         self.default_config
+    }
+
+    pub(crate) fn uses_default(&self, queue: &str) -> bool {
+        !self
+            .rules
+            .iter()
+            .any(|(matcher, _)| matcher.is_match(queue))
     }
 
     pub fn all_active() -> Self {

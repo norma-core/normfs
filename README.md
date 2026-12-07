@@ -228,6 +228,30 @@ not supported by this server yet.
 
 Ctrl+C initiates a close and flush; Unix service managers can also use SIGTERM.
 
+### Runtime settings in the embedded Rust API
+
+An embedded application can update its open `NormFS` instance:
+
+```rust,ignore
+use normfs::LocalPersistence;
+
+fs.set_max_disk_usage_per_queue(Some(32 * 1024 * 1024 * 1024)).await?;
+fs.set_local_persistence(LocalPersistence::Store).await?;
+```
+
+Pass `None` to disable retention. A finite limit must hold at least three
+maximum-sized WAL files. A lower limit can trigger eviction of older eligible
+files, subject to the queue's offload policy. Read the current limit with
+`max_disk_usage_per_queue().await`.
+
+Use `LocalPersistence::WalStore` or `LocalPersistence::Store` to switch the
+default for local-store queues. Explicit queue rules and cloud offload policy
+continue to apply. Open writers drain before the switch, so appends may wait
+for storage. Read the current default with `default_persistence()`.
+
+These updates apply to the running instance. Supply startup values with
+`NormFsSettings` when opening a new instance.
+
 ### Token-authenticated cloud storage
 
 Embedded applications can select exactly one `CloudSettings` backend: `S3` with

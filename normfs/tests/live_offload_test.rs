@@ -585,3 +585,60 @@ fn full_page_record(label: &str) -> Bytes {
     record.resize(4000, 0xA5);
     Bytes::from(record)
 }
+
+#[tokio::test]
+async fn enabling_retention_live_keeps_pending_uploads_and_the_latest_file() {
+    let bucket = Bucket::start(true).await;
+    let root = tempfile::tempdir().unwrap();
+    let settings = NormFsSettings {
+        live_offload: true,
+        system_queue: false,
+        queue_settings: QueueSettings::all_active().with_default_persist(Persist {
+            cloud: true,
+            ..Persist::STORE
+        }),
+        wal_settings: WalSettings {
+            max_file_size: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let fs = NormFS::new(root.path().to_path_buf(), settings)
+        .await
+        .unwrap();
+    let pending = fs.resolve("pending");
+    let excluded = fs.resolve("excluded");
+    fs.prepare_offload_excluding(Some(&bucket.bearer()), &["*/excluded".into()])
+        .await
+        .unwrap()
+        .apply();
+    fs.prepare_offload(None).await.unwrap().apply();
+
+    for queue in [&pending, &excluded] {
+        fs.ensure_queue_exists_for_write(queue).await.unwrap();
+        for label in ["old", "latest"] {
+            fs.enqueue(queue, full_page_record(label)).await.unwrap();
+            fs.flush_queue(queue).await.unwrap();
+        }
+    }
+
+    assert_eq!(fs.max_disk_usage_per_queue().await, None);
+    assert!(fs.set_max_disk_usage_per_queue(Some(2)).await.is_err());
+    assert_eq!(fs.max_disk_usage_per_queue().await, None);
+    fs.set_max_disk_usage_per_queue(Some(1024)).await.unwrap();
+    assert_eq!(fs.max_disk_usage_per_queue().await, Some(1024));
+    let first = UintN::one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while excluded.to_store_path(root.path(), &first).exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    fs.set_max_disk_usage_per_queue(None).await.unwrap();
+    assert!(pending.to_store_path(root.path(), &first).is_file());
+    assert!(excluded
+        .to_store_path(root.path(), &first.increment())
+        .is_file());
+    fs.close().await.unwrap();
+}

@@ -4,7 +4,7 @@ use std::os::raw::{c_char, c_int};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::RwLock;
+use tokio::sync::{Notify, RwLock};
 use tokio::time;
 use uintn::UintN;
 
@@ -499,7 +499,24 @@ fn earliest(a: Option<UintN>, b: Option<UintN>) -> Option<UintN> {
 }
 
 impl QueueMonitor {
+    #[cfg(test)]
     async fn new(
+        fs: Fs,
+        queue_id: QueueId,
+        config: DiskMonitorConfig,
+        root_path: PathBuf,
+        offloader: Option<Arc<QueueOffloader>>,
+        disk_usage: Arc<DiskUsage>,
+        hooks: EvictionHooks,
+    ) -> Result<Self, Error> {
+        let monitor = Self::unscanned(
+            fs, queue_id, config, root_path, offloader, disk_usage, hooks,
+        )?;
+        monitor.rescan_store().await?;
+        Ok(monitor)
+    }
+
+    fn unscanned(
         fs: Fs,
         queue_id: QueueId,
         config: DiskMonitorConfig,
@@ -515,7 +532,7 @@ impl QueueMonitor {
         let root = fs.root_len(&store_dir)?;
         let store_bytes = disk_usage.queue(&queue_id);
 
-        let monitor = Self {
+        Ok(Self {
             fs,
             queue_id,
             config,
@@ -528,9 +545,7 @@ impl QueueMonitor {
             cursor: std::sync::Mutex::new(None),
             hooks,
             blocked: std::sync::Mutex::new(None),
-        };
-        monitor.rescan_store().await?;
-        Ok(monitor)
+        })
     }
 
     fn report_blocked(&self, reason: EvictionBlock, held_at: Option<UintN>, queue_bytes: u64) {
@@ -893,9 +908,16 @@ impl QueueMonitor {
     }
 }
 
+#[derive(Default)]
+struct Monitors {
+    limit: Option<usize>,
+    queues: std::collections::HashMap<QueueId, QueueMonitor>,
+}
+
 pub struct DiskMonitor {
     fs: Fs,
-    monitors: Arc<RwLock<std::collections::HashMap<QueueId, QueueMonitor>>>,
+    monitors: Arc<RwLock<Monitors>>,
+    changed: Arc<Notify>,
     root_path: PathBuf,
     handle: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     disk_usage: Arc<DiskUsage>,
@@ -924,32 +946,35 @@ impl DiskMonitor {
         forget_range: Option<ForgetRange>,
         disk_usage: Arc<DiskUsage>,
         events: EventSink,
+        limit: Option<usize>,
     ) -> Result<Self, Error> {
-        let monitors: Arc<RwLock<std::collections::HashMap<QueueId, QueueMonitor>>> =
-            Arc::new(RwLock::new(std::collections::HashMap::new()));
+        let monitors = Arc::new(RwLock::new(Monitors {
+            limit,
+            ..Default::default()
+        }));
+        let changed = Arc::new(Notify::new());
         let monitors_clone = monitors.clone();
+        let wake = changed.clone();
 
         let handle = tokio::spawn(async move {
             let mut interval = time::interval(CHECK_INTERVAL);
             let mut ticks: u64 = 0;
-            // The first tick is immediate; add_queue already checked.
             interval.tick().await;
 
             loop {
-                tokio::select! {
+                let rescan = tokio::select! {
+                    _ = wake.notified() => true,
                     _ = interval.tick() => {
                         ticks += 1;
-                        let rescan = ticks.is_multiple_of(RESCAN_EVERY_TICKS);
-                        let monitors = monitors_clone.read().await;
-                        for (queue_id, monitor) in monitors.iter() {
-                            if let Err(e) = monitor.check_and_cleanup(rescan).await {
-                                log::error!(
-                                    target: "normfs::disk_monitor",
-                                    "Error checking queue '{}': {}",
-                                    queue_id.short(),
-                                    e
-                                );
-                            }
+                        ticks.is_multiple_of(RESCAN_EVERY_TICKS)
+                    }
+                };
+                let monitors = monitors_clone.read().await;
+                if monitors.limit.is_some() {
+                    for (queue_id, monitor) in &monitors.queues {
+                        if let Err(e) = monitor.check_and_cleanup(rescan).await {
+                            log::error!(target: "normfs::disk_monitor",
+                                "Error checking queue '{}': {e}", queue_id.short());
                         }
                     }
                 }
@@ -959,6 +984,7 @@ impl DiskMonitor {
         Ok(Self {
             fs,
             monitors,
+            changed,
             root_path: root_path.as_ref().to_path_buf(),
             handle: std::sync::Mutex::new(Some(handle)),
             disk_usage,
@@ -968,6 +994,26 @@ impl DiskMonitor {
             },
             live_retention: None,
         })
+    }
+
+    pub async fn limit(&self) -> Option<usize> {
+        self.monitors.read().await.limit
+    }
+
+    pub async fn set_limit(&self, limit: Option<usize>) {
+        // Wait for any pass already deleting files before publishing a new limit.
+        let mut monitors = self.monitors.write().await;
+        if monitors.limit == limit {
+            return;
+        }
+        monitors.limit = limit;
+        if let Some(limit) = limit {
+            for monitor in monitors.queues.values_mut() {
+                monitor.config.max_size = limit;
+                *monitor.blocked.lock().unwrap() = None;
+            }
+            self.changed.notify_one();
+        }
     }
 
     pub(crate) fn with_live_retention(
@@ -982,12 +1028,16 @@ impl DiskMonitor {
     pub async fn add_queue(
         &self,
         queue_id: &QueueId,
-        config: DiskMonitorConfig,
+        mut config: DiskMonitorConfig,
         offloader: Option<Arc<QueueOffloader>>,
     ) -> Result<(), Error> {
-        config.validate()?;
+        let mut monitors = self.monitors.write().await;
+        if let Some(limit) = monitors.limit {
+            config.max_size = limit;
+            config.validate()?;
+        }
 
-        let mut monitor = QueueMonitor::new(
+        let mut monitor = QueueMonitor::unscanned(
             self.fs.clone(),
             queue_id.clone(),
             config,
@@ -995,26 +1045,14 @@ impl DiskMonitor {
             offloader,
             self.disk_usage.clone(),
             self.hooks.clone(),
-        )
-        .await?;
+        )?;
         if monitor.offloader.is_some() {
             monitor.live_retention.clone_from(&self.live_retention);
         }
-
-        monitor.check_and_cleanup(false).await?;
-
-        let mut monitors = self.monitors.write().await;
-        let has_offloader = monitor.offloader.is_some();
-        monitors.insert(queue_id.clone(), monitor);
-
-        log::info!(
-            target: "normfs::disk_monitor",
-            "Added disk monitoring for queue '{}' with max_size: {} (S3 offloading: {})",
-            queue_id.short(),
-            monitors.get(queue_id).unwrap().config.max_size,
-            if has_offloader { "enabled" } else { "disabled" }
-        );
-
+        if monitors.limit.is_some() {
+            monitor.check_and_cleanup(true).await?;
+        }
+        monitors.queues.insert(queue_id.clone(), monitor);
         Ok(())
     }
 }
