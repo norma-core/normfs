@@ -15,6 +15,7 @@ pub mod proto {
 }
 mod cloud_target;
 mod config;
+mod live_direct;
 mod memory_pointers;
 #[cfg(test)]
 mod memory_pointers_test;
@@ -569,8 +570,8 @@ pub struct NormFsSettings {
     pub wal_settings: WalSettings,
     pub max_disk_usage_per_queue: Option<u64>,
     pub cloud_settings: Option<CloudSettings>,
-    /// Keep a local-store queue eligible for offload when no bucket is
-    /// configured. Pending files stay local until a destination verifies them.
+    /// Allow cloud destinations to change at runtime. Local-store queues keep
+    /// pending files; cloud-direct queues keep new entries in RAM when disabled.
     pub live_offload: bool,
     pub queue_settings: QueueSettings,
     pub memory_pointers_flush_interval: Duration,
@@ -744,12 +745,6 @@ impl NormFS {
 
         settings.queue_settings.validate()?;
         let cloud_rules = settings.queue_settings.cloud_rules();
-        if settings.live_offload && settings.queue_settings.has_cloud_direct() {
-            return Err(ConfigError::InvalidCloudSettings(
-                "live offload requires a local store for each upload queue".into(),
-            )
-            .into());
-        }
         if settings.cloud_settings.is_none() && !settings.live_offload {
             if let Some(pattern) = cloud_rules.first() {
                 return Err(ConfigError::CloudWithoutSettings {
@@ -1853,6 +1848,15 @@ impl NormFS {
         persist: Persist,
     ) -> Result<(UintN, normfs_wal::WalHeader, Option<UintN>, bool), Error> {
         let (mut file_id, mut header, mut last_id) = self.continue_queue(queue).await?;
+        let direct_reserve = if self.live_offload.is_some()
+            && persist.cloud
+            && !persist.store
+            && !self.memory_pointers.is_settled(queue)
+        {
+            self.memory_pointers.used_id(queue)
+        } else {
+            None
+        };
 
         let cloud = self.cloud_landed(queue, persist).await?;
         if let Some((last, file)) = cloud.landed {
@@ -1871,6 +1875,9 @@ impl NormFS {
             }
         }
 
+        if let Some(reserved) = direct_reserve {
+            file_id = file_id.max(reserved.increment());
+        }
         if let Some(last) = &last_id {
             header.num_entries_before = last.increment();
         }
@@ -2018,6 +2025,13 @@ impl NormFS {
                                 "Queue '{}': could not remove WAL file {}: {}", queue.short(), file_id, e),
                         }
                         self.store.local_sink(wal_settings.enable_fsync)
+                    } else if let Some(live) = &self.live_offload {
+                        live.direct_sink(
+                            queue,
+                            pool.clone(),
+                            self.memory_pointers.clone(),
+                            self.events.clone(),
+                        )
                     } else {
                         let sink = self.cloud_sink.clone().ok_or_else(|| {
                             Error::Config(ConfigError::CloudWithoutSettings {
@@ -2330,6 +2344,10 @@ impl NormFS {
         exists
             && self.persist_for(queue).drainer() != Drainer::None
             && self.mem.is_durable_below(queue, id.saturating_add(1))
+            && !self
+                .live_offload
+                .as_ref()
+                .is_some_and(|live| live.was_volatile(queue, id))
     }
 
     /// Where the queue's next record would land. Only its writer can act on

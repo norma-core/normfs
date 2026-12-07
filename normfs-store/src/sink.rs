@@ -25,6 +25,10 @@ pub trait SealedFileSink: Send + Sync {
         Ok(None)
     }
 
+    fn select_file(&self, _first: u64, _last: u64) -> io::Result<FileDestination> {
+        self.pin_for_file().map(FileDestination::Persistent)
+    }
+
     fn land<'a>(
         &'a self,
         queue: &'a QueueId,
@@ -41,6 +45,12 @@ pub trait SealedFileSink: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = io::Result<UintN>> + Send + 'a>> {
         Box::pin(std::future::ready(Ok(planned.clone())))
     }
+}
+
+pub enum FileDestination {
+    Persistent(Option<Arc<dyn SealedFileSink>>),
+    /// The caller configured these entries to live only in the memory ring.
+    Volatile,
 }
 
 /// Where a queue whose files are kept nowhere local records what it sent to

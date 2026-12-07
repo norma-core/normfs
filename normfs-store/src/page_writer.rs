@@ -10,7 +10,7 @@ use uintn::UintN;
 use crate::StoreError;
 use crate::header::{CompressionType, EncryptionType};
 use crate::pack::Packer;
-use crate::sink::SealedFileSink;
+use crate::sink::{FileDestination, SealedFileSink};
 use crate::store_file::SealedFile;
 
 /// Attempts between complaints while a file will not land: about every five
@@ -159,6 +159,11 @@ struct Built {
     last_entry_id: u64,
 }
 
+enum Landing {
+    Persistent(Built),
+    Volatile,
+}
+
 impl Task {
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Request>, flush: Arc<Notify>) {
         loop {
@@ -208,7 +213,8 @@ impl Task {
 
     async fn land(&mut self, runs: FileRuns) {
         match self.try_land(&runs).await {
-            Some(built) => self.finish(built),
+            Some(Landing::Persistent(built)) => self.finish(built),
+            Some(Landing::Volatile) => self.release_pages(runs.last_entry_id),
             None => {
                 self.durable_floor.get_or_insert(runs.first_entry_id);
             }
@@ -278,7 +284,7 @@ impl Task {
     /// Builds and lands `runs` until it is in, or `None` when it cannot be
     /// built: that is deterministic, so a retry would fail the same way, and
     /// the records stay in memory, held there by `durable_floor`.
-    async fn try_land(&self, runs: &FileRuns) -> Option<Built> {
+    async fn try_land(&self, runs: &FileRuns) -> Option<Landing> {
         let mut closing = self.closing.clone();
         let mut close_attempts = 0u32;
         let mut delay = self.settings.retry_delay;
@@ -287,35 +293,38 @@ impl Task {
         let mut destination: Option<Arc<dyn SealedFileSink>> = None;
         loop {
             let selected = match &destination {
-                Some(sink) => Ok(sink.clone()),
+                Some(sink) => Ok(FileDestination::Persistent(Some(sink.clone()))),
                 None => self
                     .sink
-                    .pin_for_file()
-                    .map(|pinned| pinned.unwrap_or_else(|| self.sink.clone())),
+                    .select_file(runs.first_entry_id, runs.last_entry_id),
             };
             let e = match selected {
-                Ok(sink) => match sink.file_id(&self.queue, &self.file_id).await {
-                    Ok(file_id) => {
-                        tried = file_id.clone();
-                        let built = match self.build(runs, &file_id).await {
-                            Ok(built) => built,
-                            Err(e) => {
-                                log::error!(target: "normfs-store",
+                Ok(FileDestination::Volatile) => return Some(Landing::Volatile),
+                Ok(FileDestination::Persistent(sink)) => {
+                    let sink = sink.unwrap_or_else(|| self.sink.clone());
+                    match sink.file_id(&self.queue, &self.file_id).await {
+                        Ok(file_id) => {
+                            tried = file_id.clone();
+                            let built = match self.build(runs, &file_id).await {
+                                Ok(built) => built,
+                                Err(e) => {
+                                    log::error!(target: "normfs-store",
                                     "cannot build store file {} for queue {} (entries {}..={}): {e}; \
                                      these records reach no file",
                                     file_id, self.queue.short(), runs.first_entry_id, runs.last_entry_id);
-                                return None;
+                                    return None;
+                                }
+                            };
+                            destination.get_or_insert_with(|| sink.clone());
+                            // On failure the slot goes back while this waits.
+                            match sink.land(&self.queue, &file_id, &built.sealed).await {
+                                Ok(()) => return Some(Landing::Persistent(built)),
+                                Err(e) => e,
                             }
-                        };
-                        destination.get_or_insert_with(|| sink.clone());
-                        // On failure the slot goes back while this waits.
-                        match sink.land(&self.queue, &file_id, &built.sealed).await {
-                            Ok(()) => return Some(built),
-                            Err(e) => e,
                         }
+                        Err(e) => e,
                     }
-                    Err(e) => e,
-                },
+                }
                 Err(e) => e,
             };
             attempt = attempt.saturating_add(1);
@@ -348,22 +357,26 @@ impl Task {
     }
 
     fn finish(&mut self, built: Built) {
-        let through = built.last_entry_id.saturating_add(1);
-        match self.durable_floor {
-            Some(floor) => self.pool.mark_durable(floor.min(through)),
-            None => {
-                self.pool.mark_durable(through);
-                let _ = self
-                    .written_sender
-                    .send((self.queue.clone(), UintN::from(built.last_entry_id)));
-            }
-        }
+        self.release_pages(built.last_entry_id);
         self.file_id = built.file_id.increment();
         self.header = built.header;
         self.header.num_entries_before = UintN::from(built.last_entry_id).increment();
         log::debug!(target: "normfs-store",
             "queue {}: entries {}..={} landed as store file {}",
             self.queue.short(), built.first_entry_id, built.last_entry_id, built.file_id);
+    }
+
+    fn release_pages(&mut self, last_entry_id: u64) {
+        let through = last_entry_id.saturating_add(1);
+        match self.durable_floor {
+            Some(floor) => self.pool.mark_durable(floor.min(through)),
+            None => {
+                self.pool.mark_durable(through);
+                let _ = self
+                    .written_sender
+                    .send((self.queue.clone(), UintN::from(last_entry_id)));
+            }
+        }
     }
 }
 

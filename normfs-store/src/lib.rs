@@ -38,7 +38,7 @@ mod writer;
 pub use backend::{Backend, BackendError, Body, End, Local, local_store};
 pub use layer::Layer;
 pub use page_writer::{PageStoreWriter, PageWriterSettings};
-pub use sink::{AfterLanding, LandedIndex, LayerSink, SealedFileSink};
+pub use sink::{AfterLanding, FileDestination, LandedIndex, LayerSink, SealedFileSink};
 pub use store_file::SealedFile;
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,6 +23,8 @@ use uintn::UintN;
 #[derive(Default)]
 struct Objects {
     files: Mutex<BTreeMap<String, Bytes>>,
+    reject_store_put: AtomicBool,
+    store_put_rejected: tokio::sync::Notify,
 }
 
 struct Bucket {
@@ -122,6 +125,10 @@ async fn respond(
     let response = match request.method {
         Method::PUT => {
             let body = body.collect().await.unwrap().to_bytes();
+            if key.ends_with(".store") && objects.reject_store_put.load(Ordering::Acquire) {
+                objects.store_put_rejected.notify_one();
+                return Ok(reply(StatusCode::SERVICE_UNAVAILABLE, Bytes::new()));
+            }
             let mut objects = objects.files.lock().unwrap();
             if conditional
                 && request
@@ -181,6 +188,195 @@ async fn already_open_store_queue_follows_the_validated_destination() {
 #[tokio::test]
 async fn already_open_wal_queue_follows_the_validated_destination() {
     check_live_offload(Persist::WAL_STORE).await;
+}
+
+#[tokio::test]
+async fn direct_queue_keeps_an_attempted_file_on_its_original_destination() {
+    let first = Bucket::start(true).await;
+    let second = Bucket::start(true).await;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().to_path_buf();
+    let settings = NormFsSettings {
+        live_offload: true,
+        system_queue: false,
+        cloud_settings: Some(first.bearer()),
+        queue_settings: QueueSettings::all_active().with_default_persist(Persist::CLOUD),
+        mem_page_size: 4096,
+        wal_settings: WalSettings {
+            flush_retry_delay: Duration::from_millis(10),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let queue;
+    {
+        let fs = Arc::new(NormFS::new(path.clone(), settings.clone()).await.unwrap());
+        queue = fs.resolve("live-direct");
+        fs.ensure_queue_exists_for_write(&queue).await.unwrap();
+        first
+            .objects
+            .reject_store_put
+            .store(true, Ordering::Release);
+        assert_eq!(
+            fs.enqueue(&queue, full_page_record("before"))
+                .await
+                .unwrap(),
+            UintN::zero()
+        );
+        let flushing = {
+            let fs = fs.clone();
+            let queue = queue.clone();
+            tokio::spawn(async move { fs.flush_queue(&queue).await })
+        };
+        tokio::time::timeout(
+            Duration::from_secs(8),
+            first.objects.store_put_rejected.notified(),
+        )
+        .await
+        .unwrap();
+        fs.prepare_offload(Some(&second.s3()))
+            .await
+            .unwrap()
+            .apply();
+        assert_eq!(
+            fs.enqueue(&queue, full_page_record("after")).await.unwrap(),
+            UintN::one()
+        );
+        first
+            .objects
+            .reject_store_put
+            .store(false, Ordering::Release);
+        flushing.await.unwrap().unwrap();
+        fs.flush_queue(&queue).await.unwrap();
+        let first_key = queue.to_cloud_key("", &UintN::one());
+        let next_key = queue.to_cloud_key("", &UintN::from(2u64));
+        first.wait_for_file(&first_key).await;
+        second.wait_for_file(&next_key).await;
+        assert!(!first.contains(&next_key) && !second.contains(&first_key));
+        assert!(!queue.to_store_dir(&path).exists());
+        fs.close().await.unwrap();
+    }
+
+    let fs = NormFS::new(
+        path,
+        NormFsSettings {
+            cloud_settings: Some(first.bearer()),
+            ..settings
+        },
+    )
+    .await
+    .unwrap();
+    fs.ensure_queue_exists_for_write(&queue).await.unwrap();
+    assert_eq!(
+        fs.enqueue(&queue, full_page_record("after reopen"))
+            .await
+            .unwrap(),
+        UintN::from(2u64)
+    );
+    fs.flush_queue(&queue).await.unwrap();
+    first
+        .wait_for_file(&queue.to_cloud_key("", &UintN::from(3u64)))
+        .await;
+    fs.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn direct_queue_can_use_memory_between_destinations_with_one_entry_sequence() {
+    let first = Bucket::start(true).await;
+    let second = Bucket::start(true).await;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().to_path_buf();
+    let settings = NormFsSettings {
+        live_offload: true,
+        system_queue: false,
+        queue_settings: QueueSettings::all_active().with_default_persist(Persist::CLOUD),
+        mem_page_size: 4096,
+        max_memory_usage: 16 * 1024,
+        wal_settings: WalSettings {
+            flush_retry_delay: Duration::from_millis(10),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let fs = Arc::new(NormFS::new(path.clone(), settings).await.unwrap());
+    let queue = fs.resolve("live-direct");
+    fs.ensure_queue_exists_for_write(&queue).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(8), async {
+        for id in 0..16u64 {
+            assert_eq!(
+                fs.enqueue(&queue, full_page_record("memory"))
+                    .await
+                    .unwrap(),
+                UintN::from(id)
+            );
+        }
+        fs.flush_queue(&queue).await.unwrap();
+    })
+    .await
+    .unwrap();
+    assert!(!fs.is_durable_through(&queue, 15));
+
+    fs.prepare_offload(Some(&first.bearer()))
+        .await
+        .unwrap()
+        .apply();
+    first
+        .objects
+        .reject_store_put
+        .store(true, Ordering::Release);
+    assert_eq!(
+        fs.enqueue(&queue, full_page_record("pending"))
+            .await
+            .unwrap(),
+        UintN::from(16u64)
+    );
+    let flushing = {
+        let fs = fs.clone();
+        let queue = queue.clone();
+        tokio::spawn(async move { fs.flush_queue(&queue).await })
+    };
+    tokio::time::timeout(
+        Duration::from_secs(8),
+        first.objects.store_put_rejected.notified(),
+    )
+    .await
+    .unwrap();
+    fs.prepare_offload(None).await.unwrap().apply();
+    assert_eq!(
+        fs.enqueue(&queue, full_page_record("disabled"))
+            .await
+            .unwrap(),
+        UintN::from(17u64)
+    );
+    first
+        .objects
+        .reject_store_put
+        .store(false, Ordering::Release);
+    flushing.await.unwrap().unwrap();
+    fs.flush_queue(&queue).await.unwrap();
+    assert!(fs.is_durable_through(&queue, 16));
+    assert!(!fs.is_durable_through(&queue, 17));
+
+    fs.prepare_offload(Some(&second.s3()))
+        .await
+        .unwrap()
+        .apply();
+    assert_eq!(
+        fs.enqueue(&queue, full_page_record("reenabled"))
+            .await
+            .unwrap(),
+        UintN::from(18u64)
+    );
+    fs.flush_queue(&queue).await.unwrap();
+    let first_key = queue.to_cloud_key("", &UintN::one());
+    let next_key = queue.to_cloud_key("", &UintN::from(2u64));
+    first.wait_for_file(&first_key).await;
+    second.wait_for_file(&next_key).await;
+    assert!(!first.contains(&next_key) && !second.contains(&first_key));
+    assert!(fs.is_durable_through(&queue, 18));
+    assert!(!queue.to_store_dir(&path).exists());
+    fs.close().await.unwrap();
 }
 
 #[tokio::test]
