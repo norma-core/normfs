@@ -13,6 +13,7 @@ pub mod proto {
         include!("proto/normfs.system.rs");
     }
 }
+mod cloud_target;
 mod config;
 mod memory_pointers;
 #[cfg(test)]
@@ -818,30 +819,29 @@ impl NormFS {
             }
         });
 
-        let (cloud_client, cloud_prefix) = match &settings.cloud_settings {
-            Some(config) => {
-                let client = config
-                    .client()
-                    .map_err(|error| ConfigError::InvalidCloudSettings(error.to_string()))?
-                    .with_upload_limit(settings.max_concurrent_uploads);
-                log::info!(target: "normfs", "Cloud storage configured with prefix '{}'", config.prefix());
-                (Some(Arc::new(client)), Some(config.prefix().to_owned()))
-            }
-            None => (None, None),
-        };
-
-        // Files read back from the bucket have their signatures checked whole.
-        let cloud = if let (Some(client), Some(prefix)) = (&cloud_client, &cloud_prefix) {
-            log::info!(target: "normfs", "Cloud layer under prefix: {}", prefix);
-            let backend = normfs_cloud::CloudStore::new(client.clone(), prefix);
-            Some(Arc::new(Layer::new(Arc::new(backend), None, true)))
-        } else {
-            log::info!(target: "normfs", "Cloud layer disabled");
-            None
-        };
-
-        // Initialize disk monitor if enabled
         let store_arc = Arc::new(store);
+        let target = settings
+            .cloud_settings
+            .as_ref()
+            .map(|config| {
+                cloud_target::CloudTarget::new(
+                    config,
+                    settings.max_concurrent_uploads,
+                    &store_arc,
+                    &wal,
+                    &memory_pointers,
+                    &events,
+                )
+            })
+            .transpose()?;
+        let (cloud, cloud_sink, offloaders) = match target {
+            Some(target) => (
+                Some(target.layer),
+                Some(target.direct),
+                Some(target.offloaders),
+            ),
+            None => (None, None, None),
+        };
 
         let disk_monitor = if settings.max_disk_usage_per_queue.is_some() {
             log::debug!(target: "normfs", "Disk monitor enabled, creating disk monitor instance");
@@ -868,15 +868,6 @@ impl NormFS {
             None
         };
 
-        let offloaders = cloud.clone().map(|to| {
-            Arc::new(offload::offloaders::Offloaders::new(
-                store_arc.local().clone(),
-                to,
-                wal.backend().clone(),
-                events.clone(),
-            ))
-        });
-
         // Always consume store completions to prevent SendError on the sender side
         let offloaders_rx = offloaders.clone();
         tokio::spawn(async move {
@@ -893,25 +884,6 @@ impl NormFS {
             if settings.max_disk_usage_per_queue.is_some() { "enabled" } else { "disabled" },
             if cloud.is_some() { "enabled" } else { "disabled" });
 
-        // A queue whose first layer is the bucket keeps nothing local to list
-        // on restart, so its landings are recorded.
-        // Landings take turns among themselves, apart from the offloaders: a
-        // landing holds a pack slot while it waits, and what the offloaders
-        // send is already on disk.
-        let cloud_sink = match (&cloud, &cloud_client, &cloud_prefix) {
-            (Some(cloud), Some(client), Some(prefix)) => {
-                let after = normfs_store::AfterLanding::Record(memory_pointers.clone());
-                let client = (**client)
-                    .clone()
-                    .with_upload_limit(settings.max_concurrent_uploads);
-                let put = normfs_cloud::CloudStore::new(Arc::new(client), prefix);
-                Some(Arc::new(
-                    normfs_store::LayerSink::new(cloud.clone(), after, events.clone())
-                        .with_put(Arc::new(put)),
-                ))
-            }
-            _ => None,
-        };
         let reader_fsm = reader_fsm::ReaderFSM::new(
             wal.clone(),
             store_arc.clone(),
