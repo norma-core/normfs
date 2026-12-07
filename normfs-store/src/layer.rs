@@ -1,6 +1,7 @@
 use bytes::Bytes;
 use normfs_crypto::CryptoContext;
 use normfs_types::{BoundedMap, DataSource, QueueId};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use uintn::{Error as UintNError, UintN};
 
@@ -11,10 +12,12 @@ use crate::store_file::HEAD_LEN;
 use crate::store_header_v1::{AnyStoreHeader, AnyStoreHeaderError};
 
 const RANGE_CACHE_CAP: usize = 4096;
+static NEXT_LAYER_ID: AtomicU64 = AtomicU64::new(1);
 
 /// One place a queue's store files live, with what is known about them: the
 /// entry range of each file, cached so a lookup reads a header once.
 pub struct Layer {
+    cache_id: u64,
     backend: Arc<dyn Backend>,
     ranges: RwLock<BoundedMap<String, (UintN, UintN)>>,
     verify_headers: Option<Arc<CryptoContext>>,
@@ -87,6 +90,7 @@ impl Layer {
         verify_bodies: bool,
     ) -> Self {
         Self {
+            cache_id: NEXT_LAYER_ID.fetch_add(1, Ordering::Relaxed),
             backend,
             ranges: RwLock::new(BoundedMap::new(RANGE_CACHE_CAP)),
             verify_headers,
@@ -96,6 +100,10 @@ impl Layer {
 
     pub fn backend(&self) -> &Arc<dyn Backend> {
         &self.backend
+    }
+
+    pub fn cache_id(&self) -> u64 {
+        self.cache_id
     }
 
     pub fn source(&self) -> DataSource {

@@ -3,13 +3,13 @@ use zeroize::Zeroize;
 
 use crate::CloudClient;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloudSettings {
     S3(S3Settings),
     Bearer(BearerSettings),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct S3Settings {
     pub endpoint: String,
     pub bucket: String,
@@ -19,7 +19,7 @@ pub struct S3Settings {
     pub prefix: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BearerSettings {
     pub endpoint: String,
     pub token: String,

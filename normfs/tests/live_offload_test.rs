@@ -1,0 +1,327 @@
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use normfs::{
+    BearerSettings, CloudSettings, NormFS, NormFsSettings, Persist, QueueSettings, ReadPosition,
+    S3Settings,
+};
+use normfs_wal::WalSettings;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use uintn::UintN;
+
+#[derive(Default)]
+struct Objects {
+    files: Mutex<BTreeMap<String, Bytes>>,
+}
+
+struct Bucket {
+    base: String,
+    objects: Arc<Objects>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Bucket {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Bucket {
+    async fn start(conditional: bool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let objects = Arc::new(Objects::default());
+        let stored = objects.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let objects = stored.clone();
+                tokio::spawn(async move {
+                    let _ = http1::Builder::new()
+                        .serve_connection(
+                            TokioIo::new(socket),
+                            service_fn(move |request| {
+                                respond(request, objects.clone(), conditional)
+                            }),
+                        )
+                        .await;
+                });
+            }
+        });
+        Self {
+            base,
+            objects,
+            task,
+        }
+    }
+
+    fn bearer(&self) -> CloudSettings {
+        BearerSettings {
+            endpoint: format!("{}bucket/", self.base),
+            token: "fixture-token".into(),
+            prefix: String::new(),
+        }
+        .into()
+    }
+
+    fn s3(&self) -> CloudSettings {
+        S3Settings {
+            endpoint: self.base.clone(),
+            bucket: "bucket".into(),
+            region: "us-east-1".into(),
+            access_key: "fixture-access".into(),
+            secret_key: "fixture-secret".into(),
+            prefix: String::new(),
+        }
+        .into()
+    }
+
+    fn contains(&self, key: &str) -> bool {
+        self.objects.files.lock().unwrap().contains_key(key)
+    }
+
+    async fn wait_for_file(&self, key: &str) {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while !self.contains(key) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("missing store object {key}"));
+    }
+}
+
+async fn respond(
+    request: Request<Incoming>,
+    objects: Arc<Objects>,
+    conditional: bool,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    let reply = |status, data| {
+        let mut response = Response::new(Full::new(data));
+        *response.status_mut() = status;
+        response
+    };
+    let (request, body) = request.into_parts();
+    let key = request
+        .uri
+        .path()
+        .strip_prefix("/bucket")
+        .unwrap()
+        .trim_start_matches('/');
+    let query: BTreeMap<_, _> =
+        url::form_urlencoded::parse(request.uri.query().unwrap_or("").as_bytes()).collect();
+    let response = match request.method {
+        Method::PUT => {
+            let body = body.collect().await.unwrap().to_bytes();
+            let mut objects = objects.files.lock().unwrap();
+            if conditional
+                && request
+                    .headers
+                    .get("if-none-match")
+                    .is_some_and(|value| value == "*")
+                && objects.contains_key(key)
+            {
+                reply(StatusCode::PRECONDITION_FAILED, Bytes::new())
+            } else {
+                objects.insert(key.into(), body);
+                reply(StatusCode::OK, Bytes::new())
+            }
+        }
+        Method::GET if query.contains_key("list-type") => {
+            let prefix = query.get("prefix").map_or("", |prefix| prefix.as_ref());
+            let objects = objects.files.lock().unwrap();
+            let mut xml = String::from("<ListBucketResult><IsTruncated>false</IsTruncated>");
+            for (name, data) in objects.range(prefix.to_string()..) {
+                if !name.starts_with(prefix) {
+                    break;
+                }
+                xml.push_str(&format!(
+                    "<Contents><Key>{name}</Key><Size>{}</Size></Contents>",
+                    data.len()
+                ));
+            }
+            xml.push_str("</ListBucketResult>");
+            reply(StatusCode::OK, Bytes::from(xml))
+        }
+        Method::HEAD | Method::GET => {
+            let objects = objects.files.lock().unwrap();
+            if let Some(data) = objects.get(key) {
+                if request.method == Method::HEAD {
+                    let mut response = reply(StatusCode::OK, Bytes::new());
+                    response
+                        .headers_mut()
+                        .insert("content-length", data.len().into());
+                    response
+                } else {
+                    reply(StatusCode::OK, data.clone())
+                }
+            } else {
+                reply(StatusCode::NOT_FOUND, Bytes::new())
+            }
+        }
+        _ => reply(StatusCode::METHOD_NOT_ALLOWED, Bytes::new()),
+    };
+    Ok(response)
+}
+
+#[tokio::test]
+async fn already_open_store_queue_follows_the_validated_destination() {
+    check_live_offload(Persist::STORE).await;
+}
+
+#[tokio::test]
+async fn already_open_wal_queue_follows_the_validated_destination() {
+    check_live_offload(Persist::WAL_STORE).await;
+}
+
+#[tokio::test]
+async fn restart_keeps_pending_files_after_offload_has_been_enabled() {
+    let bucket = Bucket::start(true).await;
+    for activate in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().to_path_buf();
+        let mut settings = NormFsSettings {
+            live_offload: true,
+            system_queue: false,
+            queue_settings: QueueSettings::all_active().with_default_persist(Persist {
+                cloud: true,
+                ..Persist::STORE
+            }),
+            wal_settings: WalSettings {
+                max_file_size: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let queue;
+        {
+            let fs = NormFS::new(path.clone(), settings.clone()).await.unwrap();
+            queue = fs.resolve("recordings");
+            if activate {
+                fs.prepare_offload(Some(&bucket.bearer()))
+                    .await
+                    .unwrap()
+                    .apply();
+                fs.prepare_offload(None).await.unwrap().apply();
+            }
+            fs.ensure_queue_exists_for_write(&queue).await.unwrap();
+            fs.enqueue(&queue, full_page_record("local")).await.unwrap();
+            fs.flush_queue(&queue).await.unwrap();
+            fs.close().await.unwrap();
+        }
+        let unverified = queue.to_store_path(&path, &UintN::one());
+        assert!(unverified.is_file());
+        assert!(!bucket.contains(&queue.to_cloud_key("", &UintN::one())));
+        settings.max_disk_usage_per_queue = Some(1024);
+        let fs = NormFS::new(path, settings).await.unwrap();
+        fs.ensure_queue_exists_for_write(&queue).await.unwrap();
+        assert_eq!(unverified.is_file(), activate);
+        fs.close().await.unwrap();
+    }
+}
+
+async fn check_live_offload(mut persist: Persist) {
+    persist.cloud = true;
+    let root = tempfile::tempdir().unwrap();
+    let local = NormFS::new(
+        root.path().to_path_buf(),
+        NormFsSettings {
+            live_offload: true,
+            system_queue: false,
+            mem_page_size: 4096,
+            queue_settings: QueueSettings::all_active().with_default_persist(persist),
+            wal_settings: WalSettings {
+                write_interval: Duration::from_millis(10),
+                max_file_size: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let queue = local.resolve("recordings");
+    local.ensure_queue_exists_for_write(&queue).await.unwrap();
+    let expected = [
+        "before",
+        "after invalid config",
+        "after switch",
+        "while disabled",
+    ];
+    let write = |data: &'static str| {
+        let fs = &local;
+        let queue = &queue;
+        async move {
+            let entry = fs.enqueue(queue, full_page_record(data)).await.unwrap();
+            fs.flush_queue(queue).await.unwrap();
+            if persist.wal {
+                fs.enqueue(queue, full_page_record("rotate")).await.unwrap();
+            }
+            entry
+        }
+    };
+    let key = |n: u64| {
+        let file = if persist.wal { 2 * n - 1 } else { n };
+        queue.to_cloud_key("", &UintN::from(file))
+    };
+    let before = write(expected[0]).await;
+    let first = Bucket::start(true).await;
+    let prepared = local.prepare_offload(Some(&first.bearer())).await.unwrap();
+    assert!(!local.offload_active());
+    assert!(!first.contains(&key(1)));
+    prepared.apply();
+    first.wait_for_file(&key(1)).await;
+
+    let rejected = Bucket::start(false).await;
+    assert!(local
+        .prepare_offload(Some(&rejected.bearer()))
+        .await
+        .is_err());
+    let unchanged = write(expected[1]).await;
+    first.wait_for_file(&key(2)).await;
+
+    let second = Bucket::start(true).await;
+    local
+        .prepare_offload(Some(&second.s3()))
+        .await
+        .unwrap()
+        .apply();
+    let switched = write(expected[2]).await;
+    second.wait_for_file(&key(3)).await;
+    assert!(!second.contains(&key(1)));
+    assert!(!first.contains(&key(3)));
+    local.prepare_offload(None).await.unwrap().apply();
+    assert!(!local.offload_active());
+    let disabled = write(expected[3]).await;
+    assert!(!second.contains(&key(4)));
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let step = if persist.wal { 2 } else { 1 };
+    local
+        .read(&queue, ReadPosition::Absolute(before.clone()), 4, step, tx)
+        .await
+        .unwrap();
+    for (entry, value) in [before, unchanged, switched, disabled]
+        .into_iter()
+        .zip(expected)
+    {
+        let found = rx.recv().await.unwrap();
+        assert_eq!(found.id, entry);
+        assert_eq!(found.data, full_page_record(value));
+    }
+}
+
+fn full_page_record(label: &str) -> Bytes {
+    let mut record = label.as_bytes().to_vec();
+    record.resize(4000, 0xA5);
+    Bytes::from(record)
+}

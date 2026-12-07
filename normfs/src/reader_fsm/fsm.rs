@@ -36,6 +36,13 @@ pub struct ReaderFSM {
 }
 
 impl ReaderFSM {
+    pub(crate) fn with_cloud(&self, cloud: Option<Arc<Layer>>) -> Self {
+        Self {
+            cloud,
+            ..self.clone()
+        }
+    }
+
     pub fn new(
         wal: Arc<WalStore>,
         store: Arc<PersistStore>,
@@ -235,7 +242,11 @@ impl ReaderFSM {
             },
             _ => None,
         };
-        let key = (queue.clone(), file_id.clone(), cloud.is_some());
+        let key = (
+            queue.clone(),
+            file_id.clone(),
+            cloud.map(|layer| layer.cache_id()),
+        );
         self.cold
             .get(key, wait, || async {
                 let store_bytes = match cloud {

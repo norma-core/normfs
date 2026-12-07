@@ -294,6 +294,12 @@ impl QueueSettings {
         }
         out
     }
+
+    pub(crate) fn has_cloud_direct(&self) -> bool {
+        let cloud_direct = |config: &QueueConfig| config.persist.cloud && !config.persist.store;
+        cloud_direct(&self.default_config)
+            || self.rules.iter().any(|(_, config)| cloud_direct(config))
+    }
 }
 
 #[derive(Default)]

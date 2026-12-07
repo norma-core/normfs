@@ -469,6 +469,7 @@ struct QueueMonitor {
     /// The data directory's length in both dirs.
     root: usize,
     offloader: Option<Arc<QueueOffloader>>,
+    live_retention: Option<Arc<RwLock<bool>>>,
     store_bytes: Arc<QueueBytes>,
     /// The last eviction's `next`. Publication takes `store_bytes`' shared side, so
     /// cleanup starts here instead of walking the store for its oldest file.
@@ -513,6 +514,7 @@ impl QueueMonitor {
             wal_dir,
             root,
             offloader,
+            live_retention: None,
             store_bytes,
             cursor: std::sync::Mutex::new(None),
             forget_range,
@@ -663,7 +665,15 @@ impl QueueMonitor {
             to_free
         );
 
-        let bound = match &self.offloader {
+        let live_retention = match &self.live_retention {
+            Some(retention) => Some(retention.read().await),
+            None => None,
+        };
+        let offloader = self
+            .offloader
+            .as_ref()
+            .filter(|_| live_retention.as_deref() != Some(&false));
+        let bound = match offloader {
             None => None,
             Some(offloader) => match offloader.get_latest_offloaded_id().await {
                 Some(id) => Some(id),
@@ -867,6 +877,7 @@ pub struct DiskMonitor {
     forget_range: Option<ForgetRange>,
     disk_usage: Arc<DiskUsage>,
     events: EventSink,
+    live_retention: Option<Arc<RwLock<bool>>>,
 }
 
 impl Drop for DiskMonitor {
@@ -930,7 +941,13 @@ impl DiskMonitor {
             forget_range,
             disk_usage,
             events,
+            live_retention: None,
         })
+    }
+
+    pub(crate) fn with_live_retention(mut self, retention: Arc<RwLock<bool>>) -> Self {
+        self.live_retention = Some(retention);
+        self
     }
 
     pub async fn add_queue(
@@ -941,7 +958,7 @@ impl DiskMonitor {
     ) -> Result<(), Error> {
         config.validate()?;
 
-        let monitor = QueueMonitor::new(
+        let mut monitor = QueueMonitor::new(
             self.fs.clone(),
             queue_id.clone(),
             config,
@@ -952,6 +969,9 @@ impl DiskMonitor {
             self.events.clone(),
         )
         .await?;
+        if monitor.offloader.is_some() {
+            monitor.live_retention.clone_from(&self.live_retention);
+        }
 
         monitor.check_and_cleanup(false).await?;
 

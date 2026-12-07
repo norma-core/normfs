@@ -10,7 +10,7 @@ use super::cold::{Cold, ColdFiles, FileKey};
 
 fn key(file: u64) -> FileKey {
     let queue = QueueIdResolver::new("instance").resolve("queue");
-    (queue, UintN::from(file), false)
+    (queue, UintN::from(file), None)
 }
 
 #[derive(Default)]

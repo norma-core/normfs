@@ -13,8 +13,8 @@ const KEEP_RECENT: Duration = Duration::from_secs(10);
 
 const SLOW_SLOT: Duration = Duration::from_secs(10);
 
-/// A file and whether it came from the cloud rather than the local store.
-pub(crate) type FileKey = (QueueId, UintN, bool);
+/// Queue, file and cloud layer ID. The local store has no cloud identity.
+pub(crate) type FileKey = (QueueId, UintN, Option<u64>);
 
 pub(crate) enum Cold {
     Found(Bytes),

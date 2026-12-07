@@ -38,7 +38,7 @@ async fn a_reader_arriving_during_a_pause_gets_the_cold_slot_promptly() {
     let content = content.freeze();
     let loaded = fsm
         .cold
-        .get((queue.clone(), UintN::from(1u64), false), true, || {
+        .get((queue.clone(), UintN::from(1u64), None), true, || {
             let content = content.clone();
             async move { Ok::<_, Error>(Some(content)) }
         })
@@ -65,7 +65,7 @@ async fn a_reader_arriving_during_a_pause_gets_the_cold_slot_promptly() {
     assert_eq!(rx.len(), 1);
     let started = Instant::now();
     let waiter = fsm.cold.get(
-        (fs.resolve("other"), UintN::from(1u64), false),
+        (fs.resolve("other"), UintN::from(1u64), None),
         true,
         || async { Ok::<_, Error>(Some(Bytes::from_static(b"other file"))) },
     );

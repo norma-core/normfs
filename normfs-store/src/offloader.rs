@@ -6,6 +6,7 @@ use normfs_types::events::{EventSink, FileFacts, SystemEvent, UploadFailure};
 use normfs_wal::WAL_HEADER_V1_MIN_SIZE;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -72,6 +73,7 @@ struct Shared {
     pending: Mutex<BTreeSet<UintN>>,
     wake: Notify,
     moved_through: Mutex<Option<UintN>>,
+    waiting_for_destination: AtomicBool,
 }
 
 /// Rechecks a gap below moved files while nothing else wakes the worker: a
@@ -117,6 +119,9 @@ impl QueueOffloader {
         events: EventSink,
     ) -> Self {
         let shared = Arc::new(Shared::default());
+        shared
+            .waiting_for_destination
+            .store(matches!(to, Destination::Changing(_)), Ordering::Relaxed);
         let worker = QueueOffloaderWorker {
             from,
             wal,
@@ -136,6 +141,9 @@ impl QueueOffloader {
 
     /// `file_id` is in the first layer. Files may land in any order.
     pub fn file_landed(&self, file_id: UintN) {
+        if self.shared.waiting_for_destination.load(Ordering::Acquire) {
+            return;
+        }
         self.shared.pending.lock().unwrap().insert(file_id);
         self.shared.wake.notify_one();
     }
@@ -150,6 +158,15 @@ impl QueueOffloader {
         born_after: Option<Option<UintN>>,
         mut destination: Destination,
     ) {
+        if let Destination::Changing(updates) = &mut destination {
+            if updates.wait_for(Option::is_some).await.is_err() {
+                return;
+            }
+            // Files published so far will be found by the initial store scan.
+            shared
+                .waiting_for_destination
+                .store(false, Ordering::Release);
+        }
         info!(
             "Starting offload worker for queue_id: {}",
             worker.queue_id.short()
