@@ -216,6 +216,10 @@ async fn restart_keeps_pending_files_after_offload_has_been_enabled() {
             fs.ensure_queue_exists_for_write(&queue).await.unwrap();
             fs.enqueue(&queue, full_page_record("local")).await.unwrap();
             fs.flush_queue(&queue).await.unwrap();
+            fs.enqueue(&queue, full_page_record("latest"))
+                .await
+                .unwrap();
+            fs.flush_queue(&queue).await.unwrap();
             fs.close().await.unwrap();
         }
         let unverified = queue.to_store_path(&path, &UintN::one());
@@ -225,6 +229,10 @@ async fn restart_keeps_pending_files_after_offload_has_been_enabled() {
         let fs = NormFS::new(path, settings).await.unwrap();
         fs.ensure_queue_exists_for_write(&queue).await.unwrap();
         assert_eq!(unverified.is_file(), activate);
+        assert_eq!(
+            fs.enqueue(&queue, full_page_record("new")).await.unwrap(),
+            UintN::from(2u64)
+        );
         fs.close().await.unwrap();
     }
 }

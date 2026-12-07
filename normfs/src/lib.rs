@@ -897,7 +897,9 @@ impl NormFS {
             .await
             {
                 Ok(monitor) => Some(Arc::new(match &live_offload {
-                    Some(live) => monitor.with_live_retention(live.retention()),
+                    Some(live) => {
+                        monitor.with_live_retention(live.retention(), store_arc.local().clone())
+                    }
                     None => monitor,
                 })),
                 Err(e) => {
