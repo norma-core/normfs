@@ -182,6 +182,7 @@ or case-insensitive units: `KiB`, `MiB`, `GiB`, `TiB`, `PiB`, `EiB` use powers o
 | `--max-queue-disk-size` | `32GiB` | Per-queue WAL + store retention threshold |
 | `--unlimited-disk` | off | Disable disk retention limits and size-triggered deletion |
 | `--persist` | `wal-store` | `wal-store` or `store` (seal memory pages directly into store files) |
+| `--runtime-settings FILE` | unset | Load and periodically reload the disk limit and persistence mode from a local file |
 | `--cold-read-files` | Available CPU count, clamped to 2–8 | Shared limit on decoded store/cloud files across readers |
 | `--store-workers` | Available CPU count / 4, rounded down, minimum 4 | Concurrent store sealing slots for compression and encryption; use a positive integer |
 | `--s3-bucket` | unset | Enable S3 offloading to this bucket |
@@ -216,6 +217,25 @@ process memory limit. The CPU-based defaults apply only when these flags are
 omitted; explicit values are not clamped to those default ranges.
 `--cold-read-files 0` is treated as one slot; `--store-workers 0` currently
 causes a startup panic, so use at least one worker.
+
+To change retention and persistence while the server is running, start it with
+`--runtime-settings /etc/normfs/runtime.conf`. The file supplies both values at
+startup and takes precedence over `--max-queue-disk-size`, `--unlimited-disk`,
+and `--persist`. For example:
+
+```ini
+max-queue-disk-size = 32GiB
+persist = wal-store
+```
+
+Replace the file atomically with both settings present. The server checks it
+every two seconds and logs rejected updates. Use `unlimited` to disable
+retention or a size at least three times the maximum WAL file size. Lowering
+the limit can delete older eligible files as soon as the monitor runs. Use
+`persist = store` to seal pages directly into store files. Switching modes
+drains the current writer before opening its replacement, so appends may wait
+for storage. A failed drain is retried and can pause writes to that queue.
+S3 offloading continues according to the server's startup configuration.
 
 For S3 offloading, set `--s3-bucket` and `--s3-endpoint`. Supply the region and
 credentials through `AWS_REGION`, `AWS_ACCESS_KEY_ID`, and

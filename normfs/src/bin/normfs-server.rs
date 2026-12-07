@@ -1,9 +1,11 @@
 use clap::{Parser, ValueEnum};
-use normfs::{CloudSettings, NormFS, NormFsSettings, Persist, QueueSettings};
+use normfs::{CloudSettings, LocalPersistence, NormFS, NormFsSettings, Persist, QueueSettings};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[path = "normfs-server/runtime_settings.rs"]
+mod runtime_settings;
 #[path = "normfs-server/size.rs"]
 mod size;
 #[cfg(test)]
@@ -101,6 +103,10 @@ struct Args {
     #[arg(long)]
     cold_read_files: Option<usize>,
 
+    /// Settings file to reload while the server is running
+    #[arg(long, value_name = "FILE")]
+    runtime_settings: Option<PathBuf>,
+
     /// Files sealed for the store at once [default: CPU count / 4, at least 4]
     #[arg(long)]
     store_workers: Option<usize>,
@@ -151,33 +157,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         args.max_passive_memory_usage,
         args.mem_passive_page_size
     );
-    if args.unlimited_disk {
-        log::info!("Queue disk retention: unlimited");
+    let mut disk_limit = (!args.unlimited_disk).then_some(args.max_queue_disk_size);
+    let mut persistence = match args.persist {
+        PersistMode::WalStore => LocalPersistence::WalStore,
+        PersistMode::Store => LocalPersistence::Store,
+    };
+    let minimum = (NormFsSettings::default().wal_settings.max_file_size as u64) * 3;
+    let runtime = if let Some(path) = &args.runtime_settings {
+        let runtime = runtime_settings::RuntimeSettings::load(path, minimum)
+            .await
+            .map_err(|error| format!("Runtime settings {}: {error}", path.display()))?;
+        disk_limit = runtime.disk_limit;
+        persistence = runtime.persistence;
+        Some((path.clone(), runtime))
     } else {
-        log::info!("Max queue disk size: {} bytes", args.max_queue_disk_size);
+        None
+    };
+    if let Some(limit) = disk_limit {
+        log::info!("Max queue disk size: {limit} bytes");
+    } else {
+        log::info!("Queue disk retention: unlimited");
     }
+    log::info!("Persist: {persistence:?}");
 
-    // All-active until the server grows a way to declare per-queue pool
-    // rules: a passive default without that knob would silently cap every
-    // record at a passive page with no recourse from the command line.
     let persist = Persist {
         cloud: args.s3_bucket.is_some(),
-        ..match args.persist {
-            PersistMode::WalStore => Persist::WAL_STORE,
-            PersistMode::Store => Persist::STORE,
-        }
+        store: true,
+        wal: persistence == LocalPersistence::WalStore,
     };
-    log::info!("Persist: {:?}", args.persist);
     let mut settings = NormFsSettings {
         max_memory_usage: args.max_memory_usage,
         mem_page_size: args.mem_page_size,
         max_passive_memory_usage: args.max_passive_memory_usage,
         mem_passive_page_size: args.mem_passive_page_size,
-        max_disk_usage_per_queue: if args.unlimited_disk {
-            None
-        } else {
-            Some(args.max_queue_disk_size)
-        },
+        max_disk_usage_per_queue: disk_limit,
+        // The standalone server uses one active page size for its default queues.
         queue_settings: QueueSettings::all_active().with_default_persist(persist),
         // A server reads many queues at once, each wanting its file and the
         // next; each slot can hold a whole WAL file decoded, so it stays capped.
@@ -241,6 +255,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let server = normfs::server::Server::new(tcp_addr, normfs.clone()).await?;
     log::info!("NormFS TCP server listening on {}", tcp_addr);
+
+    if let Some((path, initial)) = runtime {
+        tokio::spawn(runtime_settings::watch(
+            path,
+            minimum,
+            normfs.clone(),
+            initial,
+        ));
+    }
 
     let normfs_for_shutdown = normfs.clone();
     tokio::spawn(async move {
