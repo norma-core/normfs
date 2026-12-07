@@ -15,6 +15,7 @@ use crate::paths;
 pub struct CloudStore {
     client: Arc<CloudClient>,
     prefix: String,
+    create_only: bool,
 }
 
 impl CloudStore {
@@ -24,7 +25,48 @@ impl CloudStore {
         } else {
             format!("{prefix}/")
         };
-        Self { client, prefix }
+        Self {
+            client,
+            prefix,
+            create_only: false,
+        }
+    }
+
+    pub fn with_create_only(mut self) -> Self {
+        self.create_only = true;
+        self
+    }
+
+    /// Validate write access and that a gateway honors conditional PUTs,
+    /// using one zero-length object per instance and destination.
+    pub async fn check_destination(&self, instance_id: &str) -> Result<(), BackendError> {
+        let key = format!("{}{instance_id}/.normfs-upload-check", self.prefix);
+        let status = self.client.put_bytes(&key, Bytes::new(), true).await?;
+        if status != 200 && status != 412 {
+            return Err(BackendError::Status(status));
+        }
+        if status == 200 {
+            let status = self.client.put_bytes(&key, Bytes::new(), true).await?;
+            if status != 412 {
+                return Err(BackendError::Io(std::io::Error::other(format!(
+                    "destination did not reject a second conditional write (HTTP {status})"
+                ))));
+            }
+        }
+        if self.client.head_object(&key).await? != Some(0)
+            || !self.client.object_matches(&key, b"").await?
+        {
+            return Err(BackendError::Io(std::io::Error::other(
+                "destination did not return the empty upload check object",
+            )));
+        }
+        let list = self.client.list_objects(&key, None).await?;
+        if !list.contents.iter().any(|entry| entry.key == key) {
+            return Err(BackendError::Io(std::io::Error::other(
+                "destination did not list the upload check object",
+            )));
+        }
+        Ok(())
     }
 
     pub fn client(&self) -> &Arc<CloudClient> {
@@ -86,10 +128,22 @@ impl Backend for CloudStore {
                         runs.iter().for_each(|r| out.extend_from_slice(r));
                         out.freeze()
                     };
-                    self.client.put_object(&key, data).await?
+                    let status = self
+                        .client
+                        .put_bytes(&key, data.clone(), self.create_only)
+                        .await?;
+                    if self.create_only
+                        && status == 412
+                        && self.client.object_matches(&key, &data).await?
+                    {
+                        return Ok(());
+                    }
+                    status
                 }
                 Body::Stream { file, len } => {
-                    self.client.put_object_stream(&key, file, len).await?
+                    self.client
+                        .put_reader(&key, file, len, self.create_only)
+                        .await?
                 }
             };
             self.verify(&key, len, status).await

@@ -1,4 +1,7 @@
 use bytes::Bytes;
+use normfs_store::{Backend, BackendError, Body};
+use normfs_types::QueueIdResolver;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -66,6 +69,97 @@ fn response(status: u16, body: &str) -> String {
         "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     )
+}
+
+#[tokio::test]
+async fn destination_check_requires_conditional_writes_and_access_to_the_result() {
+    let listing = "<ListBucketResult><Contents><Key>prefix/inst/.normfs-upload-check</Key><Size>0</Size></Contents></ListBucketResult>";
+    let (url, requests) = server(vec![
+        response(200, ""),
+        response(412, ""),
+        response(200, ""),
+        response(200, ""),
+        response(200, listing),
+    ])
+    .await;
+    let client = CloudClient::new_bearer(url, "test-only-token").unwrap();
+    let store = crate::CloudStore::new(Arc::new(client), "prefix");
+    store.check_destination("inst").await.unwrap();
+    let requests = requests.await.unwrap();
+    for request in &requests[..2] {
+        assert!(
+            request
+                .head
+                .starts_with("PUT /s/storage/v1/prefix/inst/.normfs-upload-check ")
+        );
+        assert!(request.head.to_lowercase().contains("if-none-match: *\r\n"));
+        assert!(request.body.is_empty());
+    }
+
+    let (url, requests) = server(vec![response(200, ""), response(200, "")]).await;
+    let client = CloudClient::new_bearer(url, "test-only-token").unwrap();
+    let store = crate::CloudStore::new(Arc::new(client), "prefix");
+    assert!(store.check_destination("inst").await.is_err());
+    assert_eq!(requests.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn conditional_file_retry_only_accepts_identical_remote_bytes() {
+    let (url, requests) = server(vec![
+        response(412, ""),
+        response(200, "data"),
+        response(412, ""),
+        response(200, "else"),
+    ])
+    .await;
+    let client = CloudClient::new_bearer(url, "test-only-token").unwrap();
+    let store = crate::CloudStore::new(Arc::new(client), "").with_create_only();
+    let queue = QueueIdResolver::new("inst").resolve("cam");
+    let id = uintn::UintN::one();
+    let body = || Body::Runs(vec![Bytes::from_static(b"data")]);
+    store.put(&queue, &id, body()).await.unwrap();
+    assert!(matches!(
+        store.put(&queue, &id, body()).await,
+        Err(BackendError::Status(412))
+    ));
+    let requests = requests.await.unwrap();
+    for index in [0, 2] {
+        assert!(
+            requests[index]
+                .head
+                .to_lowercase()
+                .contains("if-none-match: *\r\n")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_streamed_s3_create_signs_the_precondition() {
+    let (url, requests) = server(vec![response(412, "")]).await;
+    let client = CloudClient::new(
+        url,
+        "bucket".into(),
+        "region".into(),
+        "key".into(),
+        "secret".into(),
+    )
+    .unwrap();
+    let cursor = std::io::Cursor::new(b"abc");
+    assert_eq!(
+        client.put_reader("key", cursor, 3, true).await.unwrap(),
+        412
+    );
+    let requests = requests.await.unwrap();
+    let head = &requests[0].head;
+    assert!(head.to_lowercase().contains("if-none-match: *\r\n"));
+    let path = head.split_ascii_whitespace().nth(1).unwrap();
+    let url = url::Url::parse(&format!("http://gateway{path}")).unwrap();
+    assert!(
+        url.query_pairs()
+            .any(|(key, value)| key == "X-Amz-SignedHeaders"
+                && value.split(';').any(|header| header == "if-none-match"))
+    );
+    assert_eq!(requests[0].body, b"abc");
 }
 
 #[tokio::test]

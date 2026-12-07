@@ -126,12 +126,17 @@ impl CloudClient {
         // A blackholed endpoint otherwise holds a request for the OS's own
         // connect timeout, over a minute.
         let connect = Duration::from_secs(5);
+        let https_only = match &endpoint {
+            Endpoint::S3 { bucket, .. } => bucket.base_url().scheme() == "https",
+            Endpoint::Bearer { url, .. } => url.scheme() == "https",
+        };
         let redirect = if matches!(endpoint, Endpoint::Bearer { .. }) {
             reqwest::redirect::Policy::none()
         } else {
             reqwest::redirect::Policy::default()
         };
         let http_client = reqwest::Client::builder()
+            .https_only(https_only)
             .redirect(redirect)
             .timeout(Duration::from_secs(300))
             .read_timeout(STALL)
@@ -143,6 +148,7 @@ impl CloudClient {
             reqwest::redirect::Policy::default()
         };
         let upload_client = reqwest::Client::builder()
+            .https_only(https_only)
             .redirect(redirect)
             .connect_timeout(connect);
         #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
@@ -197,8 +203,17 @@ impl CloudClient {
         key: &str,
         data: Bytes,
     ) -> Result<u16, crate::errors::CloudError> {
+        self.put_bytes(key, data, false).await
+    }
+
+    pub(crate) async fn put_bytes(
+        &self,
+        key: &str,
+        data: Bytes,
+        create_only: bool,
+    ) -> Result<u16, crate::errors::CloudError> {
         let len = data.len() as u64;
-        self.put_body(key, Slices { data }, len).await
+        self.put_body(key, Slices { data }, len, create_only).await
     }
 
     /// [`CloudClient::put_object`] with the body read from `body` as it is sent,
@@ -212,8 +227,21 @@ impl CloudClient {
     where
         R: tokio::io::AsyncRead + Send + 'static,
     {
+        self.put_reader(key, body, len, false).await
+    }
+
+    pub(crate) async fn put_reader<R>(
+        &self,
+        key: &str,
+        body: R,
+        len: u64,
+        create_only: bool,
+    ) -> Result<u16, crate::errors::CloudError>
+    where
+        R: tokio::io::AsyncRead + Send + 'static,
+    {
         let body = tokio_util::io::ReaderStream::with_capacity(Box::pin(body), UPLOAD_CHUNK);
-        self.put_body(key, body, len).await
+        self.put_body(key, body, len, create_only).await
     }
 
     /// A PUT that fails once its body has not moved for `STALL`, or its
@@ -225,6 +253,7 @@ impl CloudClient {
         key: &str,
         body: S,
         len: u64,
+        create_only: bool,
     ) -> Result<u16, crate::errors::CloudError>
     where
         S: Stream<Item = std::io::Result<Bytes>> + Unpin + Send + 'static,
@@ -245,7 +274,7 @@ impl CloudClient {
         };
         let send = self
             .endpoint
-            .object(&self.upload_client, reqwest::Method::PUT, key)?
+            .object_request(&self.upload_client, reqwest::Method::PUT, key, create_only)?
             .header(reqwest::header::CONTENT_LENGTH, len)
             .body(reqwest::Body::wrap_stream(body))
             .send();
@@ -316,6 +345,33 @@ impl CloudClient {
 
         let bytes = response.bytes().await?;
         Ok(Some(bytes))
+    }
+
+    pub(crate) async fn object_matches(
+        &self,
+        key: &str,
+        mut expected: &[u8],
+    ) -> Result<bool, crate::errors::CloudError> {
+        let mut response = self
+            .endpoint
+            .object(&self.http_client, reqwest::Method::GET, key)?
+            .send()
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(crate::errors::CloudError::InvalidStatusCode(
+                response.status().as_u16(),
+            ));
+        }
+        while let Some(chunk) = response.chunk().await? {
+            let Some(rest) = expected.strip_prefix(chunk.as_ref()) else {
+                return Ok(false);
+            };
+            expected = rest;
+        }
+        Ok(expected.is_empty())
     }
 
     pub async fn get_object_range(
@@ -436,7 +492,17 @@ impl Endpoint {
         method: reqwest::Method,
         key: &str,
     ) -> Result<reqwest::RequestBuilder, crate::errors::CloudError> {
-        match self {
+        self.object_request(client, method, key, false)
+    }
+
+    fn object_request(
+        &self,
+        client: &reqwest::Client,
+        method: reqwest::Method,
+        key: &str,
+        create_only: bool,
+    ) -> Result<reqwest::RequestBuilder, crate::errors::CloudError> {
+        let request = match self {
             Self::S3 {
                 bucket,
                 credentials,
@@ -448,12 +514,16 @@ impl Endpoint {
                     reqwest::Method::HEAD => bucket
                         .head_object(Some(credentials), key)
                         .sign(PRESIGNED_URL_DURATION),
-                    reqwest::Method::PUT => bucket
-                        .put_object(Some(credentials), key)
-                        .sign(PRESIGNED_URL_DURATION),
+                    reqwest::Method::PUT => {
+                        let mut action = bucket.put_object(Some(credentials), key);
+                        if create_only {
+                            action.headers_mut().insert("if-none-match", "*");
+                        }
+                        action.sign(PRESIGNED_URL_DURATION)
+                    }
                     _ => return Err(crate::errors::CloudError::InvalidObjectKey),
                 };
-                Ok(client.request(method, url))
+                client.request(method, url)
             }
             Self::Bearer { url, authorization } => {
                 if key.is_empty()
@@ -468,10 +538,15 @@ impl Endpoint {
                     .map_err(|_| crate::errors::CloudError::InvalidObjectKey)?
                     .pop_if_empty()
                     .extend(key.split('/'));
-                Ok(client
+                client
                     .request(method, url)
-                    .header(reqwest::header::AUTHORIZATION, authorization.clone()))
+                    .header(reqwest::header::AUTHORIZATION, authorization.clone())
             }
+        };
+        if create_only {
+            Ok(request.header(reqwest::header::IF_NONE_MATCH, "*"))
+        } else {
+            Ok(request)
         }
     }
 
