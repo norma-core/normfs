@@ -1,4 +1,4 @@
-use crate::client::S3Client;
+use crate::CloudClient;
 use crate::errors::CloudError;
 use std::future::Future;
 use std::pin::Pin;
@@ -42,7 +42,7 @@ type Found = (String, usize);
 /// directories; the largest is the deepest, then last. `bound` is the depth a
 /// candidate must beat, which is what lets a shallow subtree be dropped.
 fn find_id_recursive<'a>(
-    client: &'a Arc<S3Client>,
+    client: &'a Arc<CloudClient>,
     prefix: &'a str,
     extension: &'a str,
     end: End,
@@ -101,7 +101,7 @@ fn find_id_recursive<'a>(
 }
 
 async fn find_id(
-    client: &Arc<S3Client>,
+    client: &Arc<CloudClient>,
     prefix: &str,
     extension: &str,
     end: End,
@@ -113,7 +113,7 @@ async fn find_id(
 }
 
 pub async fn find_min_id(
-    client: &Arc<S3Client>,
+    client: &Arc<CloudClient>,
     prefix: &str,
     extension: &str,
 ) -> Result<UintN, CloudError> {
@@ -124,7 +124,7 @@ pub async fn find_min_id(
 /// costs one per directory, since a shallow subtree is only known to be
 /// shallow once listed.
 pub async fn find_max_id(
-    client: &Arc<S3Client>,
+    client: &Arc<CloudClient>,
     prefix: &str,
     extension: &str,
 ) -> Result<UintN, CloudError> {

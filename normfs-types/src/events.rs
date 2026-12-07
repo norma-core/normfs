@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use uintn::UintN;
 
-use crate::{CompressionType, EncryptionType, QueueId};
+use crate::{CompressionType, EncryptionType, QueueId, SigningKeyType};
 
 /// What NormFS records about its own work in the system queue.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,8 +99,9 @@ pub struct FileFacts {
     pub raw_bytes: Option<u64>,
     pub compression: CompressionType,
     pub encryption: EncryptionType,
-    /// Ed25519 over the file body, as in its signature block.
-    pub content_signature: [u8; 64],
+    pub signature_type: SigningKeyType,
+    pub authentication_version: u64,
+    pub content_signature: bytes::Bytes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

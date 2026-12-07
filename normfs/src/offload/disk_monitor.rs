@@ -11,7 +11,7 @@ use uintn::UintN;
 use crate::Error;
 use normfs_fs::Fs;
 use normfs_store::offloader::QueueOffloader;
-use normfs_store::{DiskUsage, QueueBytes, StoreError};
+use normfs_store::{DiskUsage, Layer, QueueBytes, StoreError};
 use normfs_types::events::{self, EventSink, EvictionBlock, SystemEvent};
 use normfs_types::QueueId;
 use normfs_wal::WalSettings;
@@ -475,6 +475,7 @@ struct QueueMonitor {
     /// The data directory's length in both dirs.
     root: usize,
     offloader: Option<Arc<QueueOffloader>>,
+    live_retention: Option<Arc<LiveRetention>>,
     store_bytes: Arc<QueueBytes>,
     /// The last eviction's `next`. Publication takes `store_bytes`' shared side, so
     /// cleanup starts here instead of walking the store for its oldest file.
@@ -483,6 +484,11 @@ struct QueueMonitor {
     /// The last block reported, so a queue stuck over its limit reports once
     /// per reason rather than on every check.
     blocked: std::sync::Mutex<Option<EvictionBlock>>,
+}
+
+struct LiveRetention {
+    history: Arc<RwLock<crate::cloud_target::OffloadHistory>>,
+    local: Arc<Layer>,
 }
 
 fn earliest(a: Option<UintN>, b: Option<UintN>) -> Option<UintN> {
@@ -534,6 +540,7 @@ impl QueueMonitor {
             wal_dir,
             root,
             offloader,
+            live_retention: None,
             store_bytes,
             cursor: std::sync::Mutex::new(None),
             hooks,
@@ -681,7 +688,16 @@ impl QueueMonitor {
             to_free
         );
 
-        let bound = match &self.offloader {
+        let history = match &self.live_retention {
+            Some(retention) => Some(retention.history.read().await),
+            None => None,
+        };
+        let offloader = self.offloader.as_ref().filter(|_| {
+            history
+                .as_deref()
+                .is_none_or(|history| history.pending_possible(&self.queue_id))
+        });
+        let mut bound = match offloader {
             None => None,
             Some(offloader) => match offloader.get_latest_offloaded_id().await {
                 Some(id) => Some(id),
@@ -696,6 +712,21 @@ impl QueueMonitor {
                 }
             },
         };
+        if let Some(retention) = &self.live_retention {
+            let latest = retention
+                .local
+                .last_file_id(&self.queue_id)
+                .await
+                .map_err(|error| Error::Store(StoreError::Io(error.into())))?;
+            if let Some(latest) = latest {
+                // Recovery must keep its last file and entry IDs even after the
+                // configured destination no longer contains any old objects.
+                let before_latest = latest.sub(&UintN::one()).unwrap_or_default();
+                bound = Some(
+                    bound.map_or_else(|| before_latest.clone(), |id| id.min(before_latest.clone())),
+                );
+            }
+        }
 
         let remembered = self.cursor.lock().unwrap().clone();
         let mut from_cursor = remembered.is_some();
@@ -891,6 +922,7 @@ pub struct DiskMonitor {
     handle: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     disk_usage: Arc<DiskUsage>,
     hooks: EvictionHooks,
+    live_retention: Option<Arc<LiveRetention>>,
 }
 
 impl Drop for DiskMonitor {
@@ -960,6 +992,7 @@ impl DiskMonitor {
                 forget_range,
                 events,
             },
+            live_retention: None,
         })
     }
 
@@ -983,6 +1016,15 @@ impl DiskMonitor {
         }
     }
 
+    pub(crate) fn with_live_retention(
+        mut self,
+        history: Arc<RwLock<crate::cloud_target::OffloadHistory>>,
+        local: Arc<Layer>,
+    ) -> Self {
+        self.live_retention = Some(Arc::new(LiveRetention { history, local }));
+        self
+    }
+
     pub async fn add_queue(
         &self,
         queue_id: &QueueId,
@@ -995,7 +1037,7 @@ impl DiskMonitor {
             config.validate()?;
         }
 
-        let monitor = QueueMonitor::unscanned(
+        let mut monitor = QueueMonitor::unscanned(
             self.fs.clone(),
             queue_id.clone(),
             config,
@@ -1004,6 +1046,9 @@ impl DiskMonitor {
             self.disk_usage.clone(),
             self.hooks.clone(),
         )?;
+        if monitor.offloader.is_some() {
+            monitor.live_retention.clone_from(&self.live_retention);
+        }
         if monitors.limit.is_some() {
             monitor.check_and_cleanup(true).await?;
         }

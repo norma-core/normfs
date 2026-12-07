@@ -1,5 +1,5 @@
 use clap::{Parser, ValueEnum};
-use normfs::{CloudSettings, LocalPersistence, NormFS, NormFsSettings, Persist, QueueSettings};
+use normfs::{LocalPersistence, NormFS, NormFsSettings, Persist, QueueSettings, S3Settings};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -230,14 +230,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "S3 secret access key is required - set AWS_SECRET_ACCESS_KEY environment variable",
         )?;
 
-        settings.cloud_settings = Some(CloudSettings {
-            endpoint: args.s3_endpoint.clone().unwrap_or_default(),
-            bucket: bucket.clone(),
-            region: region_str.clone(),
-            access_key: access_key.clone(),
-            secret_key: secret_key.clone(),
-            prefix: String::new(), // NormFS will use instance_id as prefix automatically
-        });
+        settings.cloud_settings = Some(
+            S3Settings {
+                endpoint: args.s3_endpoint.clone().unwrap_or_default(),
+                bucket: bucket.clone(),
+                region: region_str.clone(),
+                access_key: access_key.clone(),
+                secret_key: secret_key.clone(),
+                prefix: String::new(), // NormFS will use instance_id as prefix automatically
+            }
+            .into(),
+        );
 
         log::info!("Cloud offload enabled for bucket: {}", bucket);
     }

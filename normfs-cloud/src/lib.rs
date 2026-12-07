@@ -3,21 +3,18 @@ pub mod errors;
 mod paths;
 pub mod store;
 
-pub use client::S3Client;
+pub use client::CloudClient;
+pub type S3Client = CloudClient;
 pub use paths::is_id_component;
-pub use store::S3Store;
+pub use store::{CloudStore, S3Store};
 
-#[derive(Debug, Clone)]
-pub struct CloudSettings {
-    pub endpoint: String,
-    pub bucket: String,
-    pub region: String,
-    pub access_key: String,
-    pub secret_key: String,
-    pub prefix: String,
-}
+mod settings;
+pub use settings::{BearerSettings, CloudSettings, S3Settings};
 
 #[cfg(test)]
 mod client_test;
 #[cfg(test)]
 mod store_test;
+
+#[cfg(test)]
+mod bearer_test;

@@ -6,6 +6,9 @@ pub enum CloudError {
     Xml(quick_xml::DeError),
     UintN(uintn::Error),
     NoFilesFound,
+    InvalidBearerSettings,
+    InvalidObjectKey,
+    ManagedBucket,
     Io(std::io::Error),
     InvalidUrl(url::ParseError),
     InvalidStatusCode(u16),
@@ -25,6 +28,14 @@ impl fmt::Display for CloudError {
             CloudError::Reqwest(e) => write!(f, "HTTP request error: {}", e),
             CloudError::Xml(e) => write!(f, "XML parsing error: {}", e),
             CloudError::UintN(e) => write!(f, "UintN error: {}", e),
+            CloudError::InvalidBearerSettings => write!(
+                f,
+                "Bearer storage requires an HTTP(S) base URL without URL credentials/query/fragment, and a nonempty token"
+            ),
+            CloudError::InvalidObjectKey => write!(f, "invalid storage object key"),
+            CloudError::ManagedBucket => {
+                write!(f, "Bearer storage bucket is managed by the service")
+            }
             CloudError::NoFilesFound => write!(f, "No files found"),
             CloudError::Io(e) => write!(f, "IO error: {}", e),
             CloudError::InvalidUrl(e) => write!(f, "Invalid URL: {}", e),
@@ -46,7 +57,10 @@ impl std::error::Error for CloudError {
             CloudError::Reqwest(e) => Some(e),
             CloudError::Xml(e) => Some(e),
             CloudError::UintN(e) => Some(e),
-            CloudError::NoFilesFound => None,
+            CloudError::NoFilesFound
+            | CloudError::InvalidBearerSettings
+            | CloudError::InvalidObjectKey
+            | CloudError::ManagedBucket => None,
             CloudError::Io(e) => Some(e),
             CloudError::InvalidUrl(e) => Some(e),
             CloudError::InvalidStatusCode(_)

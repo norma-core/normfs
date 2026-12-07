@@ -71,9 +71,8 @@ impl Stream for Slices {
 }
 
 #[derive(Clone)]
-pub struct S3Client {
-    bucket: Bucket,
-    credentials: Credentials,
+pub struct CloudClient {
+    endpoint: Endpoint,
     http_client: reqwest::Client,
     /// Without the read timeout, which runs from the send to the answer and
     /// would cut off a slow upload that is still moving; see `put_body`.
@@ -83,7 +82,7 @@ pub struct S3Client {
     list_page_size: Option<usize>,
 }
 
-impl S3Client {
+impl CloudClient {
     pub fn new(
         endpoint: url::Url,
         bucket_name: String,
@@ -95,22 +94,77 @@ impl S3Client {
 
         let credentials = Credentials::new(access_key, secret_key);
 
+        Self::with_endpoint(Endpoint::S3 {
+            bucket,
+            credentials,
+        })
+    }
+
+    pub fn new_bearer(
+        mut endpoint: url::Url,
+        token: &str,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        if !matches!(endpoint.scheme(), "http" | "https")
+            || endpoint.host_str().is_none()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
+            || token.is_empty()
+            || !token.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(crate::errors::CloudError::InvalidBearerSettings.into());
+        }
+        if !endpoint.path().ends_with('/') {
+            endpoint
+                .path_segments_mut()
+                .map_err(|_| crate::errors::CloudError::InvalidBearerSettings)?
+                .push("");
+        }
+        let mut authorization = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| crate::errors::CloudError::InvalidBearerSettings)?;
+        authorization.set_sensitive(true);
+        Self::with_endpoint(Endpoint::Bearer {
+            url: endpoint,
+            authorization,
+        })
+    }
+
+    fn with_endpoint(endpoint: Endpoint) -> Result<Self, Box<dyn std::error::Error>> {
         // A blackholed endpoint otherwise holds a request for the OS's own
         // connect timeout, over a minute.
         let connect = Duration::from_secs(5);
+        let https_only = match &endpoint {
+            Endpoint::S3 { bucket, .. } => bucket.base_url().scheme() == "https",
+            Endpoint::Bearer { url, .. } => url.scheme() == "https",
+        };
+        let redirect = if matches!(endpoint, Endpoint::Bearer { .. }) {
+            reqwest::redirect::Policy::none()
+        } else {
+            reqwest::redirect::Policy::default()
+        };
         let http_client = reqwest::Client::builder()
+            .https_only(https_only)
+            .redirect(redirect)
             .timeout(Duration::from_secs(300))
             .read_timeout(STALL)
             .connect_timeout(connect)
             .build()?;
-        let upload_client = reqwest::Client::builder().connect_timeout(connect);
+        let redirect = if matches!(endpoint, Endpoint::Bearer { .. }) {
+            reqwest::redirect::Policy::none()
+        } else {
+            reqwest::redirect::Policy::default()
+        };
+        let upload_client = reqwest::Client::builder()
+            .https_only(https_only)
+            .redirect(redirect)
+            .connect_timeout(connect);
         #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]
         let upload_client = upload_client.tcp_user_timeout(ANSWER_WAIT);
         let upload_client = upload_client.build()?;
 
         Ok(Self {
-            bucket,
-            credentials,
+            endpoint,
             http_client,
             upload_client,
             uploads: None,
@@ -136,7 +190,14 @@ impl S3Client {
     /// Creates the bucket; an existing one is not an error. For tests and
     /// first-run tooling, not the write path.
     pub async fn create_bucket(&self) -> Result<(), crate::errors::CloudError> {
-        let action = self.bucket.create_bucket(&self.credentials);
+        let Endpoint::S3 {
+            bucket,
+            credentials,
+        } = &self.endpoint
+        else {
+            return Err(crate::errors::CloudError::ManagedBucket);
+        };
+        let action = bucket.create_bucket(credentials);
         let url = action.sign(PRESIGNED_URL_DURATION);
         let response = self.http_client.put(url.as_str()).send().await?;
         match response.status().as_u16() {
@@ -150,11 +211,20 @@ impl S3Client {
         key: &str,
         data: Bytes,
     ) -> Result<u16, crate::errors::CloudError> {
-        let len = data.len() as u64;
-        self.put_body(key, Slices { data }, len).await
+        self.put_bytes(key, data, false).await
     }
 
-    /// [`S3Client::put_object`] with the body read from `body` as it is sent,
+    pub(crate) async fn put_bytes(
+        &self,
+        key: &str,
+        data: Bytes,
+        create_only: bool,
+    ) -> Result<u16, crate::errors::CloudError> {
+        let len = data.len() as u64;
+        self.put_body(key, Slices { data }, len, create_only).await
+    }
+
+    /// [`CloudClient::put_object`] with the body read from `body` as it is sent,
     /// so a file of any size takes a chunk of memory rather than its size.
     pub async fn put_object_stream<R>(
         &self,
@@ -165,8 +235,21 @@ impl S3Client {
     where
         R: tokio::io::AsyncRead + Send + 'static,
     {
+        self.put_reader(key, body, len, false).await
+    }
+
+    pub(crate) async fn put_reader<R>(
+        &self,
+        key: &str,
+        body: R,
+        len: u64,
+        create_only: bool,
+    ) -> Result<u16, crate::errors::CloudError>
+    where
+        R: tokio::io::AsyncRead + Send + 'static,
+    {
         let body = tokio_util::io::ReaderStream::with_capacity(Box::pin(body), UPLOAD_CHUNK);
-        self.put_body(key, body, len).await
+        self.put_body(key, body, len, create_only).await
     }
 
     /// A PUT that fails once its body has not moved for `STALL`, or its
@@ -178,6 +261,7 @@ impl S3Client {
         key: &str,
         body: S,
         len: u64,
+        create_only: bool,
     ) -> Result<u16, crate::errors::CloudError>
     where
         S: Stream<Item = std::io::Result<Bytes>> + Unpin + Send + 'static,
@@ -187,8 +271,7 @@ impl S3Client {
             Some(uploads) => uploads.clone().acquire_owned().await.ok(),
             None => None,
         };
-        let action = self.bucket.put_object(Some(&self.credentials), key);
-        let url = action.sign(PRESIGNED_URL_DURATION);
+
         let progress = Arc::new(Mutex::new(Progress {
             at: Instant::now(),
             sent: 0,
@@ -198,8 +281,8 @@ impl S3Client {
             progress: progress.clone(),
         };
         let send = self
-            .upload_client
-            .put(url.as_str())
+            .endpoint
+            .object_request(&self.upload_client, reqwest::Method::PUT, key, create_only)?
             .header(reqwest::header::CONTENT_LENGTH, len)
             .body(reqwest::Body::wrap_stream(body))
             .send();
@@ -223,14 +306,15 @@ impl S3Client {
     }
 
     pub async fn head_object(&self, key: &str) -> Result<Option<u64>, crate::errors::CloudError> {
-        let action = self.bucket.head_object(Some(&self.credentials), key);
-        let url = action.sign(PRESIGNED_URL_DURATION);
-
-        let response = self.http_client.head(url.as_str()).send().await?;
+        let response = self
+            .endpoint
+            .object(&self.http_client, reqwest::Method::HEAD, key)?
+            .send()
+            .await?;
 
         let status = response.status().as_u16();
 
-        if status == 404 || status == 403 {
+        if status == 404 || (status == 403 && matches!(self.endpoint, Endpoint::S3 { .. })) {
             return Ok(None);
         }
 
@@ -251,10 +335,11 @@ impl S3Client {
         &self,
         key: &str,
     ) -> Result<Option<bytes::Bytes>, crate::errors::CloudError> {
-        let action = self.bucket.get_object(Some(&self.credentials), key);
-        let url = action.sign(PRESIGNED_URL_DURATION);
-
-        let response = self.http_client.get(url.as_str()).send().await?;
+        let response = self
+            .endpoint
+            .object(&self.http_client, reqwest::Method::GET, key)?
+            .send()
+            .await?;
 
         let status = response.status().as_u16();
 
@@ -270,23 +355,47 @@ impl S3Client {
         Ok(Some(bytes))
     }
 
+    pub(crate) async fn object_matches(
+        &self,
+        key: &str,
+        mut expected: &[u8],
+    ) -> Result<bool, crate::errors::CloudError> {
+        let mut response = self
+            .endpoint
+            .object(&self.http_client, reqwest::Method::GET, key)?
+            .send()
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(crate::errors::CloudError::InvalidStatusCode(
+                response.status().as_u16(),
+            ));
+        }
+        while let Some(chunk) = response.chunk().await? {
+            let Some(rest) = expected.strip_prefix(chunk.as_ref()) else {
+                return Ok(false);
+            };
+            expected = rest;
+        }
+        Ok(expected.is_empty())
+    }
+
     pub async fn get_object_range(
         &self,
         key: &str,
         start: u64,
         end: Option<u64>,
     ) -> Result<Option<bytes::Bytes>, crate::errors::CloudError> {
-        let action = self.bucket.get_object(Some(&self.credentials), key);
-        let url = action.sign(PRESIGNED_URL_DURATION);
-
         let range_header = match end {
             Some(e) => format!("bytes={}-{}", start, e),
             None => format!("bytes={}-", start),
         };
 
         let response = self
-            .http_client
-            .get(url.as_str())
+            .endpoint
+            .object(&self.http_client, reqwest::Method::GET, key)?
             .header("Range", range_header)
             .send()
             .await?;
@@ -322,27 +431,17 @@ impl S3Client {
         };
         let mut token: Option<String> = None;
         loop {
-            let mut query =
-                rusty_s3::actions::ListObjectsV2::new(&self.bucket, Some(&self.credentials));
-            query.with_prefix(prefix);
-            // Into the action before signing: a query parameter appended to the
-            // signed URL is outside the signature, and a strict endpoint answers
-            // 403 to every listing.
-            if let Some(delim) = delimiter {
-                query.query_mut().insert("delimiter", delim);
-            }
-            // rusty-s3 asks for URL-encoded keys, and callers match keys
-            // against the prefix they passed: an encoded key matches nothing.
-            query.query_mut().remove("encoding-type");
-            if let Some(max_keys) = self.list_page_size {
-                query.with_max_keys(max_keys);
-            }
-            if let Some(token) = &token {
-                query.with_continuation_token(token.as_str());
-            }
-            let url = query.sign(PRESIGNED_URL_DURATION);
-
-            let response = self.http_client.get(url.as_str()).send().await?;
+            let response = self
+                .endpoint
+                .list(
+                    &self.http_client,
+                    prefix,
+                    delimiter,
+                    self.list_page_size,
+                    token.as_deref(),
+                )
+                .send()
+                .await?;
 
             let status = response.status().as_u16();
 
@@ -367,12 +466,147 @@ impl S3Client {
         }
     }
 
-    pub fn bucket(&self) -> &Bucket {
-        &self.bucket
+    pub fn bucket(&self) -> Option<&Bucket> {
+        match &self.endpoint {
+            Endpoint::S3 { bucket, .. } => Some(bucket),
+            _ => None,
+        }
     }
 
-    pub fn credentials(&self) -> &Credentials {
-        &self.credentials
+    pub fn credentials(&self) -> Option<&Credentials> {
+        match &self.endpoint {
+            Endpoint::S3 { credentials, .. } => Some(credentials),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Endpoint {
+    S3 {
+        bucket: Bucket,
+        credentials: Credentials,
+    },
+    Bearer {
+        url: url::Url,
+        authorization: reqwest::header::HeaderValue,
+    },
+}
+
+impl Endpoint {
+    fn object(
+        &self,
+        client: &reqwest::Client,
+        method: reqwest::Method,
+        key: &str,
+    ) -> Result<reqwest::RequestBuilder, crate::errors::CloudError> {
+        self.object_request(client, method, key, false)
+    }
+
+    fn object_request(
+        &self,
+        client: &reqwest::Client,
+        method: reqwest::Method,
+        key: &str,
+        create_only: bool,
+    ) -> Result<reqwest::RequestBuilder, crate::errors::CloudError> {
+        let request = match self {
+            Self::S3 {
+                bucket,
+                credentials,
+            } => {
+                let url = match method {
+                    reqwest::Method::GET => bucket
+                        .get_object(Some(credentials), key)
+                        .sign(PRESIGNED_URL_DURATION),
+                    reqwest::Method::HEAD => bucket
+                        .head_object(Some(credentials), key)
+                        .sign(PRESIGNED_URL_DURATION),
+                    reqwest::Method::PUT => {
+                        let mut action = bucket.put_object(Some(credentials), key);
+                        if create_only {
+                            action.headers_mut().insert("if-none-match", "*");
+                        }
+                        action.sign(PRESIGNED_URL_DURATION)
+                    }
+                    _ => return Err(crate::errors::CloudError::InvalidObjectKey),
+                };
+                client.request(method, url)
+            }
+            Self::Bearer { url, authorization } => {
+                if key.is_empty()
+                    || key
+                        .split('/')
+                        .any(|p| p.is_empty() || matches!(p, "." | "..") || p.contains('\\'))
+                {
+                    return Err(crate::errors::CloudError::InvalidObjectKey);
+                }
+                let mut url = url.clone();
+                url.path_segments_mut()
+                    .map_err(|_| crate::errors::CloudError::InvalidObjectKey)?
+                    .pop_if_empty()
+                    .extend(key.split('/'));
+                client
+                    .request(method, url)
+                    .header(reqwest::header::AUTHORIZATION, authorization.clone())
+            }
+        };
+        if create_only {
+            Ok(request.header(reqwest::header::IF_NONE_MATCH, "*"))
+        } else {
+            Ok(request)
+        }
+    }
+
+    fn list(
+        &self,
+        client: &reqwest::Client,
+        prefix: &str,
+        delimiter: Option<&str>,
+        max_keys: Option<usize>,
+        token: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        match self {
+            Self::S3 {
+                bucket,
+                credentials,
+            } => {
+                let mut query = rusty_s3::actions::ListObjectsV2::new(bucket, Some(credentials));
+                query.with_prefix(prefix);
+                if let Some(delimiter) = delimiter {
+                    query.query_mut().insert("delimiter", delimiter);
+                }
+                query.query_mut().remove("encoding-type");
+                if let Some(max_keys) = max_keys {
+                    query.with_max_keys(max_keys);
+                }
+                if let Some(token) = token {
+                    query.with_continuation_token(token);
+                }
+                client.get(query.sign(PRESIGNED_URL_DURATION))
+            }
+            Self::Bearer { url, authorization } => {
+                let mut url = url.clone();
+                {
+                    let mut query = url.query_pairs_mut();
+                    query
+                        .append_pair("list-type", "2")
+                        .append_pair("prefix", prefix);
+                    if let Some(delimiter) = delimiter {
+                        query.append_pair("delimiter", delimiter);
+                    }
+                    if let Some(max_keys) = max_keys {
+                        query.append_pair("max-keys", &max_keys.to_string());
+                    }
+                    if let Some(token) = token {
+                        query.append_pair("continuation-token", token);
+                    }
+                }
+                client
+                    .get(url)
+                    .header(reqwest::header::AUTHORIZATION, authorization.clone())
+            }
+        }
     }
 }
 

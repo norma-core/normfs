@@ -1,10 +1,10 @@
 use bytes::Bytes;
-use normfs_cloud::{CloudSettings, S3Client};
+use normfs_cloud::{S3Client, S3Settings};
 use normfs_store::{Backend, Body, End};
 use std::env;
 
 /// Helper function to get cloud settings from standard AWS environment variables
-fn get_cloud_settings() -> Option<CloudSettings> {
+fn get_cloud_settings() -> Option<S3Settings> {
     let endpoint = env::var("S3_ENDPOINT_URL").ok()?;
     let bucket = env::var("S3_BUCKET").unwrap_or_else(|_| "stations".to_string());
     let region = env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".to_string());
@@ -12,7 +12,7 @@ fn get_cloud_settings() -> Option<CloudSettings> {
     let secret_key = env::var("AWS_SECRET_ACCESS_KEY").ok()?;
     let prefix = env::var("S3_PREFIX").unwrap_or_else(|_| "cloud".to_string());
 
-    Some(CloudSettings {
+    Some(S3Settings {
         endpoint,
         bucket,
         region,
@@ -23,7 +23,7 @@ fn get_cloud_settings() -> Option<CloudSettings> {
 }
 
 /// Helper to skip test if S3/MinIO is not configured
-fn skip_if_no_s3() -> Option<CloudSettings> {
+fn skip_if_no_s3() -> Option<S3Settings> {
     match get_cloud_settings() {
         Some(settings) => {
             println!("✓ S3/MinIO settings found");
@@ -47,8 +47,8 @@ fn skip_if_no_s3() -> Option<CloudSettings> {
     }
 }
 
-/// Helper to create S3Client from CloudSettings
-fn create_client(settings: &CloudSettings) -> Result<S3Client, Box<dyn std::error::Error>> {
+/// Helper to create S3Client from S3Settings
+fn create_client(settings: &S3Settings) -> Result<S3Client, Box<dyn std::error::Error>> {
     let endpoint = url::Url::parse(&settings.endpoint)?;
     S3Client::new(
         endpoint,
@@ -527,7 +527,7 @@ async fn test_create_bucket_is_idempotent() {
 
 /// The bucket under a prefix no other run shares, and a queue under it.
 async fn fresh_queue(
-    settings: &CloudSettings,
+    settings: &S3Settings,
     list_page_size: Option<usize>,
 ) -> (
     std::sync::Arc<S3Client>,

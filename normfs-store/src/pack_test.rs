@@ -83,13 +83,22 @@ impl Fixture {
     }
 
     fn open(&self, file: &SealedFile, file_id: u64) -> Vec<u8> {
-        let (auth, _) = FileAuthentication::from_bytes(&file.auth).unwrap();
-        self.crypto
-            .verify(&file.header, &auth.header_signature)
-            .unwrap();
-        self.crypto
-            .verify(&file.body, &auth.content_signature)
-            .unwrap();
+        let (auth, _) = crate::AnyFileAuthentication::from_bytes(&file.auth).unwrap();
+        auth.verify_header(
+            &self.crypto,
+            &self.queue,
+            &UintN::from(file_id),
+            &file.header,
+        )
+        .unwrap();
+        auth.verify_content(
+            &self.crypto,
+            &self.queue,
+            &UintN::from(file_id),
+            &file.header,
+            &file.body,
+        )
+        .unwrap();
         let (header, _) = crate::store_header_v1::AnyStoreHeader::from_bytes(&file.header).unwrap();
         let body = if header.is_encrypted() {
             self.crypto
@@ -112,13 +121,16 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn an_uncompressed_file_is_the_same_bytes_either_way() {
+async fn both_uncompressed_builders_authenticate_the_same_content() {
     let f = fixture(1);
     let data = input(CAP, false);
     for encryption in [EncryptionType::None, EncryptionType::Aes] {
         let sealed = f.seal(&data, 3, CompressionType::None, encryption).await;
         let built = f.build(&data, 3, CompressionType::None, encryption);
-        assert_eq!(sealed.to_bytes(), built.to_bytes(), "{encryption:?}");
+        assert_eq!(sealed.header, built.header, "{encryption:?}");
+        assert_eq!(sealed.body, built.body, "{encryption:?}");
+        assert_eq!(f.open(&sealed, 3), data);
+        assert_eq!(f.open(&built, 3), data);
         assert_eq!(sealed.raw_len, built.raw_len);
     }
 }

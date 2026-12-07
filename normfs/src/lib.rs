@@ -13,7 +13,9 @@ pub mod proto {
         include!("proto/normfs.system.rs");
     }
 }
+mod cloud_target;
 mod config;
+mod live_direct;
 mod memory_pointers;
 #[cfg(test)]
 mod memory_pointers_test;
@@ -37,8 +39,9 @@ use std::{path::Path, sync::Arc};
 use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinHandle;
 
+pub use cloud_target::PreparedOffload;
 pub use lookup::LookupError;
-pub use normfs_cloud::CloudSettings;
+pub use normfs_cloud::{BearerSettings, CloudSettings, S3Settings};
 pub use normfs_store::{StoreError, StoreWriteConfig};
 pub use normfs_types::{DataSource, QueueId, ReadEntry, ReadPosition};
 pub use normfs_wal::WalError;
@@ -98,6 +101,7 @@ pub struct NormFS {
     /// `None` without a bucket.
     offloaders: Option<Arc<offload::offloaders::Offloaders>>,
     cloud: Option<Arc<Layer>>,
+    live_offload: Option<cloud_target::LiveOffload>,
     /// `None` without cloud settings; `new` refuses any rule that asks for cloud then.
     cloud_sink: Option<Arc<normfs_store::LayerSink>>,
     memory_pointers: Arc<memory_pointers::MemoryPointers>,
@@ -576,6 +580,10 @@ pub struct NormFsSettings {
     pub wal_settings: WalSettings,
     pub max_disk_usage_per_queue: Option<u64>,
     pub cloud_settings: Option<CloudSettings>,
+    pub cloud_exclude: Vec<String>,
+    /// Allow cloud destinations to change at runtime. Local-store queues keep
+    /// pending files; cloud-direct queues keep new entries in RAM when disabled.
+    pub live_offload: bool,
     pub queue_settings: QueueSettings,
     pub memory_pointers_flush_interval: Duration,
     /// Store and cloud files a read may hold decoded at once. A file is decoded
@@ -609,6 +617,8 @@ impl Default for NormFsSettings {
             max_disk_usage_per_queue: None,
             wal_settings: Default::default(),
             cloud_settings: None,
+            cloud_exclude: Vec::new(),
+            live_offload: false,
             queue_settings: Default::default(),
             memory_pointers_flush_interval: Duration::from_secs(5),
             cold_read_files: 2,
@@ -749,7 +759,7 @@ impl NormFS {
 
         settings.queue_settings.validate()?;
         let cloud_rules = settings.queue_settings.cloud_rules();
-        if settings.cloud_settings.is_none() {
+        if settings.cloud_settings.is_none() && !settings.live_offload {
             if let Some(pattern) = cloud_rules.first() {
                 return Err(ConfigError::CloudWithoutSettings {
                     pattern: pattern.clone(),
@@ -760,7 +770,7 @@ impl NormFS {
         if settings.system_queue {
             let config = system::queue_config(
                 &settings.queue_settings.default_config,
-                settings.cloud_settings.is_some(),
+                settings.cloud_settings.is_some() || settings.live_offload,
             );
             settings.queue_settings = settings
                 .queue_settings
@@ -830,53 +840,60 @@ impl NormFS {
             }
         });
 
-        // Create S3 client and extract prefix if settings are provided
-        let (cloud_client, cloud_prefix) = if let Some(ref cloud_settings) = settings.cloud_settings
-        {
-            let endpoint = url::Url::parse(&cloud_settings.endpoint)
-                .map_err(|e| Error::from(normfs_cloud::errors::CloudError::InvalidUrl(e)))?;
-
-            match normfs_cloud::S3Client::new(
-                endpoint,
-                cloud_settings.bucket.clone(),
-                cloud_settings.region.clone(),
-                cloud_settings.access_key.clone(),
-                cloud_settings.secret_key.clone(),
-            ) {
-                Ok(client) => {
-                    let client = client.with_upload_limit(settings.max_concurrent_uploads);
-                    log::info!(target: "normfs",
-                        "Created S3 client for bucket '{}' at endpoint '{}' with prefix '{}'",
-                        cloud_settings.bucket, cloud_settings.endpoint, cloud_settings.prefix
-                    );
-                    (Some(Arc::new(client)), Some(cloud_settings.prefix.clone()))
-                }
-                Err(e) => {
-                    log::error!(target: "normfs", "Failed to create S3 client: {}", e);
-                    if let Some(pattern) = cloud_rules.first() {
-                        return Err(ConfigError::CloudWithoutSettings {
-                            pattern: pattern.clone(),
-                        }
-                        .into());
-                    }
-                    (None, None)
-                }
-            }
+        let store_arc = Arc::new(store);
+        let live_offload = if settings.live_offload {
+            Some(
+                cloud_target::LiveOffload::open(
+                    fs.clone(),
+                    &path,
+                    settings
+                        .cloud_settings
+                        .as_ref()
+                        .map(|_| settings.cloud_exclude.as_slice()),
+                )
+                .await?,
+            )
         } else {
-            (None, None)
-        };
-
-        // Files read back from the bucket have their signatures checked whole.
-        let cloud = if let (Some(client), Some(prefix)) = (&cloud_client, &cloud_prefix) {
-            log::info!(target: "normfs", "Cloud layer under prefix: {}", prefix);
-            let backend = normfs_cloud::S3Store::new(client.clone(), prefix);
-            Some(Arc::new(Layer::new(Arc::new(backend), None, true)))
-        } else {
-            log::info!(target: "normfs", "Cloud layer disabled");
             None
         };
+        let target = if live_offload.is_none() {
+            settings
+                .cloud_settings
+                .as_ref()
+                .map(|config| {
+                    cloud_target::CloudTarget::new(
+                        config,
+                        settings.max_concurrent_uploads,
+                        &store_arc,
+                        &wal,
+                        &memory_pointers,
+                        &events,
+                    )
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let (cloud, cloud_sink, offloaders) = match target {
+            Some(target) => (
+                Some(target.layer),
+                Some(target.direct),
+                Some(target.offloaders),
+            ),
+            None => (
+                None,
+                None,
+                live_offload.as_ref().map(|active| {
+                    Arc::new(offload::offloaders::Offloaders::live(
+                        store_arc.local().clone(),
+                        active.subscribe(),
+                        wal.backend().clone(),
+                        events.clone(),
+                    ))
+                }),
+            ),
+        };
 
-        let store_arc = Arc::new(store);
         let monitored_store = store_arc.clone();
         let forget_range: offload::disk_monitor::ForgetRange =
             Arc::new(move |queue, file_id| monitored_store.forget_file_range(queue, file_id));
@@ -891,15 +908,12 @@ impl NormFS {
                 .map(|limit| limit as usize),
         )
         .await?;
-
-        let offloaders = cloud.clone().map(|to| {
-            Arc::new(offload::offloaders::Offloaders::new(
-                store_arc.local().clone(),
-                to,
-                wal.backend().clone(),
-                events.clone(),
-            ))
-        });
+        let disk_monitor = match &live_offload {
+            Some(live) => {
+                disk_monitor.with_live_retention(live.retention(), store_arc.local().clone())
+            }
+            None => disk_monitor,
+        };
 
         // Always consume store completions to prevent SendError on the sender side
         let offloaders_rx = offloaders.clone();
@@ -915,27 +929,8 @@ impl NormFS {
 
         log::info!(target: "normfs", "NormFS initialized successfully (disk_monitor: {}, s3: {})",
             if settings.max_disk_usage_per_queue.is_some() { "enabled" } else { "disabled" },
-            if cloud.is_some() { "enabled" } else { "disabled" });
+            if live_offload.is_some() { "reloadable" } else if cloud.is_some() { "enabled" } else { "disabled" });
 
-        // A queue whose first layer is the bucket keeps nothing local to list
-        // on restart, so its landings are recorded.
-        // Landings take turns among themselves, apart from the offloaders: a
-        // landing holds a pack slot while it waits, and what the offloaders
-        // send is already on disk.
-        let cloud_sink = match (&cloud, &cloud_client, &cloud_prefix) {
-            (Some(cloud), Some(client), Some(prefix)) => {
-                let after = normfs_store::AfterLanding::Record(memory_pointers.clone());
-                let client = (**client)
-                    .clone()
-                    .with_upload_limit(settings.max_concurrent_uploads);
-                let put = normfs_cloud::S3Store::new(Arc::new(client), prefix);
-                Some(Arc::new(
-                    normfs_store::LayerSink::new(cloud.clone(), after, events.clone())
-                        .with_put(Arc::new(put)),
-                ))
-            }
-            _ => None,
-        };
         let reader_fsm = reader_fsm::ReaderFSM::new(
             wal.clone(),
             store_arc.clone(),
@@ -969,6 +964,7 @@ impl NormFS {
             disk_monitor,
             offloaders,
             cloud,
+            live_offload,
             cloud_sink,
             memory_pointers,
             memory_pointer_task: memory_pointer_task.take(),
@@ -990,6 +986,20 @@ impl NormFS {
             writes: WriteGate::default(),
             unfinished_starts: std::sync::Mutex::new(HashMap::new()),
         };
+        if normfs.live_offload.is_some() && settings.cloud_settings.is_some() {
+            match normfs
+                .prepare_offload_excluding(
+                    settings.cloud_settings.as_ref(),
+                    &settings.cloud_exclude,
+                )
+                .await
+            {
+                Ok(prepared) => prepared.apply(),
+                Err(error) => {
+                    log::warn!(target: "normfs", "Starting with uploads disabled: {error}")
+                }
+            }
+        }
         if normfs.settings.system_queue {
             let queue = &normfs.system_queue;
             normfs.ensure_queue_exists_for_write(queue).await?;
@@ -1139,8 +1149,60 @@ impl NormFS {
         self.crypto_ctx.instance_id_hex()
     }
 
+    pub fn offload_active(&self) -> bool {
+        self.live_offload
+            .as_ref()
+            .map_or_else(|| self.cloud.is_some(), |live| live.has_target())
+    }
+
+    /// Check a replacement without interrupting reads, writes or uploads.
+    pub async fn prepare_offload(
+        &self,
+        config: Option<&CloudSettings>,
+    ) -> Result<PreparedOffload, Error> {
+        self.prepare_offload_excluding(config, &[]).await
+    }
+
+    pub async fn prepare_offload_excluding(
+        &self,
+        config: Option<&CloudSettings>,
+        exclude: &[String],
+    ) -> Result<PreparedOffload, Error> {
+        let live = self
+            .live_offload
+            .as_ref()
+            .ok_or_else(|| ConfigError::InvalidCloudSettings("live offload is disabled".into()))?;
+        Ok(live
+            .prepare(
+                config,
+                exclude,
+                self.get_instance_id(),
+                self.settings.max_concurrent_uploads,
+            )
+            .await?)
+    }
+
+    fn cloud_layer(&self, queue: &QueueId) -> Option<Arc<Layer>> {
+        match &self.live_offload {
+            Some(live) => live.current_for(queue),
+            None => self.cloud.clone(),
+        }
+    }
+
     pub fn get_instance_id_bytes(&self) -> Bytes {
         self.crypto_ctx.instance_id_bytes()
+    }
+
+    pub fn get_instance_signing_key(&self) -> normfs_crypto::PublicSigningKey {
+        self.crypto_ctx.public_signing_key()
+    }
+
+    /// Callers must construct a domain-separated message locally before signing.
+    pub fn sign_instance_message(
+        &self,
+        data: &[u8],
+    ) -> Result<normfs_crypto::TypedSignature, normfs_crypto::CryptoError> {
+        self.crypto_ctx.sign_typed(data)
     }
 
     /// Resolve a queue path to a QueueId with absolute path
@@ -1810,7 +1872,7 @@ impl NormFS {
         let landed = self.memory_pointers.last_landed(queue);
         let recorded = self.memory_pointers.last_id(queue).is_some();
         let resume = |landed, unchecked| CloudResume { landed, unchecked };
-        let Some(cloud) = self.cloud.as_ref() else {
+        let Some(cloud) = self.cloud_layer(queue) else {
             if persist.cloud || !recorded || self.memory_pointers.is_settled(queue) {
                 return Ok(resume(landed, false));
             }
@@ -1825,7 +1887,7 @@ impl NormFS {
                 return Ok(resume(landed, false));
             }
             let checked =
-                tokio::time::timeout(BUCKET_CHECK_TIMEOUT, self.bucket_landed(cloud, queue)).await;
+                tokio::time::timeout(BUCKET_CHECK_TIMEOUT, self.bucket_landed(&cloud, queue)).await;
             return match checked {
                 Ok(Ok(found)) => Ok(resume(found.or(landed), false)),
                 Ok(Err(e)) => Err(self.local_needs_bucket(queue, bucket_cause(&e).0)),
@@ -1853,7 +1915,7 @@ impl NormFS {
             Some(cause) => cause,
             None => {
                 let checked =
-                    tokio::time::timeout(BUCKET_CHECK_TIMEOUT, self.bucket_landed(cloud, queue))
+                    tokio::time::timeout(BUCKET_CHECK_TIMEOUT, self.bucket_landed(&cloud, queue))
                         .await;
                 let cause = match checked {
                     Ok(Ok(found)) => {
@@ -1970,6 +2032,15 @@ impl NormFS {
         persist: Persist,
     ) -> Result<(UintN, normfs_wal::WalHeader, Option<UintN>, bool), Error> {
         let (mut file_id, mut header, mut last_id) = self.continue_queue(queue).await?;
+        let direct_reserve = if self.live_offload.is_some()
+            && persist.cloud
+            && !persist.store
+            && !self.memory_pointers.is_settled(queue)
+        {
+            self.memory_pointers.used_id(queue)
+        } else {
+            None
+        };
 
         if self.handoff_pending(queue) {
             last_id = last_id.max(self.mem.get_last_id(queue).flatten());
@@ -1991,6 +2062,9 @@ impl NormFS {
             }
         }
 
+        if let Some(reserved) = direct_reserve {
+            file_id = file_id.max(reserved.increment());
+        }
         if let Some(last) = &last_id {
             header.num_entries_before = last.increment();
         }
@@ -2138,6 +2212,13 @@ impl NormFS {
                                 "Queue '{}': could not remove WAL file {}: {}", queue.short(), file_id, e),
                         }
                         self.store.local_sink(wal_settings.enable_fsync)
+                    } else if let Some(live) = &self.live_offload {
+                        live.direct_sink(
+                            queue,
+                            pool.clone(),
+                            self.memory_pointers.clone(),
+                            self.events.clone(),
+                        )
                     } else {
                         let sink = self.cloud_sink.clone().ok_or_else(|| {
                             Error::Config(ConfigError::CloudWithoutSettings {
@@ -2448,6 +2529,10 @@ impl NormFS {
         exists
             && self.persist_for(queue).drainer() != Drainer::None
             && self.mem.is_durable_below(queue, id.saturating_add(1))
+            && !self
+                .live_offload
+                .as_ref()
+                .is_some_and(|live| live.was_volatile(queue, id))
     }
 
     /// Where the queue's next record would land. Only its writer can act on
@@ -2495,9 +2580,16 @@ impl NormFS {
             "Reading entries - Queue: '{}', Position: {:?}, Limit: {}, Step: {}",
             queue.short(), position, limit, step);
 
-        self.reader_fsm
-            .read(queue.clone(), position, limit, step, sender)
-            .await
+        if let Some(live) = &self.live_offload {
+            self.reader_fsm
+                .with_cloud(live.current_for(queue))
+                .read(queue.clone(), position, limit, step, sender)
+                .await
+        } else {
+            self.reader_fsm
+                .read(queue.clone(), position, limit, step, sender)
+                .await
+        }
     }
 
     /// Closes a queue: writes are refused until the next start for write,
@@ -2614,3 +2706,6 @@ impl NormFS {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod identity_test;

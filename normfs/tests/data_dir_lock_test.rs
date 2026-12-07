@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use normfs::{CloudSettings, Error, NormFS, NormFsSettings, Persist, QueueSettings};
+use normfs::{Error, NormFS, NormFsSettings, Persist, QueueSettings, S3Settings};
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -112,14 +112,17 @@ async fn a_dropped_instance_cannot_roll_back_the_next_ones_ids() {
 async fn a_failed_open_leaves_the_data_dir_free() {
     let dir = TempDir::new().unwrap();
     let bad = NormFsSettings {
-        cloud_settings: Some(CloudSettings {
-            endpoint: "not a url".into(),
-            bucket: "b".into(),
-            region: "r".into(),
-            access_key: "a".into(),
-            secret_key: "s".into(),
-            prefix: "p".into(),
-        }),
+        cloud_settings: Some(
+            S3Settings {
+                endpoint: "not a url".into(),
+                bucket: "b".into(),
+                region: "r".into(),
+                access_key: "a".into(),
+                secret_key: "s".into(),
+                prefix: "p".into(),
+            }
+            .into(),
+        ),
         ..NormFsSettings::default()
     };
     assert!(NormFS::new(dir.path().to_path_buf(), bad).await.is_err());

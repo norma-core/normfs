@@ -78,14 +78,18 @@ async fn a_stored_file_is_recorded_with_its_entries() {
         UintN::zero()
     );
     assert!(file.raw_bytes > 1000);
-    assert_eq!(file.content_signature.len(), 64);
+    assert_eq!(file.content_signature.len(), 3309);
+    assert_eq!(
+        file.signature_type(),
+        normfs::proto::system::SignatureType::StMlDsa65
+    );
+    assert_eq!(file.authentication_version, 1);
     assert!(events.iter().all(|e| e.dropped_before == 0));
 
     let on_disk = std::fs::read(cam.to_store_path(dir.path(), &UintN::from(1u64))).unwrap();
     assert_eq!(file.file_bytes, on_disk.len() as u64);
-    // The signature block's content signature: after version, type,
-    // header signature and type.
-    assert_eq!(file.content_signature.as_ref(), &on_disk[88..152]);
+    let (auth, _) = normfs_store::AnyFileAuthentication::from_bytes(&on_disk).unwrap();
+    assert_eq!(file.content_signature, auth.content_signature());
     fs.close().await.unwrap();
 }
 

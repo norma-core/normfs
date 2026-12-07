@@ -41,7 +41,7 @@ copied. Propagation is flat to 1000 readers and then the fan-out starts to cost.
 - 🗄️ **Tiered Storage**: Memory → WAL → Compressed Store → Cloud archival
 - ⚡ **Efficient Replay**: Bounded decoded-file slots, cached queue file bounds, and batched file opening
 - 🤖 **Multi-System Isolation**: Unique instance IDs for safe fleet-wide cloud syncing
-- 🔒 **Stored Data Protection**: AES-256-GCM encryption + Ed25519 signatures
+- 🔒 **Stored Data Protection**: AES-256-GCM encryption + ML-DSA-65 signatures for new store files (legacy Ed25519 files remain readable)
 - 📡 **Wire Compression**: Negotiated zstd for read responses, with raw fallback when compression cannot keep up
 - 📖 **Flexible Reads**: Absolute/relative positioning, tail reads, subscriptions, step queries
 - ⏱️ **Time Sync**: Nanosecond-precision timestamps for distributed coordination
@@ -248,6 +248,39 @@ not supported by this server yet.
 
 Ctrl+C initiates a close and flush; Unix service managers can also use SIGTERM.
 
+### Token-authenticated cloud storage
+
+Embedded applications can select exactly one `CloudSettings` backend: `S3` with
+S3 signing credentials, or `Bearer` with a service URL and API token. The Bearer
+service maps the token to its bucket; the client never supplies a bucket name.
+It must provide S3-shaped PUT, HEAD, GET/Range and ListObjectsV2 responses.
+
+```rust,ignore
+use normfs::{BearerSettings, NormFsSettings};
+
+let mut settings = NormFsSettings::all_active();
+settings.cloud_settings = Some(BearerSettings {
+    endpoint: "https://cloud.normacore.dev/s/storage/v1".into(),
+    token: configured_token,
+    prefix: String::new(),
+}.into());
+```
+
+NormFS adds a trailing slash to the base URL when needed. The URL must be free of
+credentials, query parameters, and fragments. Use HTTPS across untrusted networks.
+Explicit private or local deployments can use HTTP. Requests use the
+`Authorization: Bearer …` header and redirects fail. A forbidden HEAD returns an
+authorization error. Upload concurrency, streamed bodies, stall detection, and
+remote size verification are shared with the S3 backend. Objects use a single
+PUT, so configure page and store sizes within the service's upload limit.
+Live offload validates a destination before activating it.
+
+Rust callers upgrading the former `CloudSettings { … }` struct should use
+`S3Settings { … }.into()` at `NormFsSettings.cloud_settings`. `CloudClient` and
+`CloudStore` describe both modes; `S3Client` and `S3Store` remain aliases.
+`bucket()` and `credentials()` now return `Option`, because Bearer mode has neither.
+Credential settings redact their Debug output and wipe owned secret strings on drop.
+
 ### Read, Write, and Pool Diagnostics
 
 The server logs to stderr and uses `RUST_LOG` (default: `info`). For wait and
@@ -372,8 +405,12 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.4.13** — Active development, API may change before 1.0. The `dev` branch
+**v0.5.0** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.5.0 adds Bearer-authenticated cloud storage, live offload destination
+changes, and typed ML-DSA-65 signing. New store files use post-quantum
+authentication. Existing Ed25519 store files remain readable.
 
 Recent 0.4.x changes include:
 
