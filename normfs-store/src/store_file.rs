@@ -5,9 +5,10 @@ use normfs_types::events::{FileFacts, SystemEvent, SystemEvents};
 use std::io;
 use uintn::UintN;
 
-use crate::StoreError;
-use crate::header::{CompressionType, EncryptionType, FileAuthentication, StoreHeader};
+use crate::file_authentication_v1::FileAuthenticationV1;
+use crate::header::{CompressionType, EncryptionType, StoreHeader};
 use crate::store_header_v1::{AnyStoreHeader, StoreHeaderV1};
+use crate::{AnyFileAuthentication, FILE_AUTH_V1_SIZE, StoreError};
 
 /// A store file's bytes before they go anywhere: `auth ++ header ++ body`.
 ///
@@ -34,7 +35,7 @@ impl SealedFile {
         num_entries: UintN,
         raw_len: usize,
     ) -> Self {
-        let auth_len = FileAuthentication::SIZE;
+        let auth_len = FILE_AUTH_V1_SIZE;
         SealedFile {
             auth: whole.slice(..auth_len),
             header: whole.slice(auth_len..auth_len + header_len),
@@ -82,7 +83,7 @@ impl SealedFile {
     }
 
     pub fn facts(&self, queue: &QueueId, file_id: &UintN) -> Result<FileFacts, StoreError> {
-        let (auth, _) = FileAuthentication::from_bytes(&self.auth)?;
+        let (auth, _) = AnyFileAuthentication::from_bytes(&self.auth)?;
         let (header, _) = AnyStoreHeader::from_bytes(&self.header)?;
         Ok(FileFacts {
             raw_bytes: Some(self.raw_len as u64),
@@ -107,7 +108,7 @@ pub fn report_stored(
 
 /// Enough of a store file's start for [`facts_of_head`]: the auth block and
 /// a header of either version.
-pub const HEAD_LEN: usize = 512;
+pub const HEAD_LEN: usize = FILE_AUTH_V1_SIZE + 512;
 
 /// [`SealedFile::facts`] for a whole store file read back from disk.
 pub fn facts(queue: &QueueId, file_id: &UintN, file: &[u8]) -> Result<FileFacts, StoreError> {
@@ -121,7 +122,7 @@ pub fn facts_of_head(
     head: &[u8],
     file_len: u64,
 ) -> Result<FileFacts, StoreError> {
-    let (auth, auth_size) = FileAuthentication::from_bytes(head)?;
+    let (auth, auth_size) = AnyFileAuthentication::from_bytes(head)?;
     let (header, _) = AnyStoreHeader::from_bytes(&head[auth_size..])?;
     Ok(facts_of(queue, file_id, &auth, &header, file_len))
 }
@@ -129,7 +130,7 @@ pub fn facts_of_head(
 fn facts_of(
     queue: &QueueId,
     file_id: &UintN,
-    auth: &FileAuthentication,
+    auth: &AnyFileAuthentication,
     header: &AnyStoreHeader,
     file_bytes: u64,
 ) -> FileFacts {
@@ -142,7 +143,9 @@ fn facts_of(
         raw_bytes: None,
         compression: header.compression(),
         encryption: header.encryption(),
-        content_signature: auth.content_signature,
+        content_signature: auth.content_signature(),
+        signature_type: auth.signature_type(),
+        authentication_version: auth.version(),
     }
 }
 
@@ -175,9 +178,8 @@ pub fn build(
         .write_to_bytes(&mut header_bytes)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
-    let header_signature = crypto.sign(&header_bytes);
-    let content_signature = crypto.sign(&body);
-    let auth = FileAuthentication::new(header_signature.to_bytes(), content_signature.to_bytes());
+    let auth = FileAuthenticationV1::sign(crypto, queue, file_id, &header_bytes, &body)
+        .map_err(io::Error::other)?;
     let mut auth_bytes = BytesMut::new();
     auth.write_to_bytes(&mut auth_bytes);
 

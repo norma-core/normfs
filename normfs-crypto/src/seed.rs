@@ -138,17 +138,16 @@ pub struct Seed {
 
 impl Drop for Seed {
     fn drop(&mut self) {
-        // SAFETY: self.bytes is live and uniquely borrowed for the call.
-        unsafe { normfs_seed_zero(self.bytes.as_mut_ptr(), SEED_SIZE) };
+        self.clear();
     }
 }
 
-// Required, not a formality: CryptoContext derives ZeroizeOnDrop over a
-// `seed: Seed` field, and that derive needs each non-skipped field to be
-// Zeroize or ZeroizeOnDrop. The Drop above is what makes it true.
-impl zeroize::ZeroizeOnDrop for Seed {}
-
 impl Seed {
+    pub(crate) fn clear(&mut self) {
+        // SAFETY: self.bytes is live and uniquely borrowed for the call.
+        unsafe { normfs_seed_zero(self.bytes.as_mut_ptr(), SEED_SIZE) };
+    }
+
     pub fn generate() -> Result<Self, SeedError> {
         // Built first and filled in place: a local array moved in afterwards
         // would leave a second, unwiped copy on the stack.

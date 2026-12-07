@@ -17,7 +17,13 @@ mod compression;
 pub use compression::{zstd_compress_at, zstd_decompress};
 mod disk_usage;
 pub use disk_usage::{DiskUsage, QueueBytes};
+pub mod file_authentication;
+pub mod file_authentication_v1;
+#[cfg(test)]
+mod file_authentication_v1_test;
 pub mod header;
+pub use file_authentication::AnyFileAuthentication;
+pub use file_authentication_v1::{FILE_AUTH_V1_SIZE, FILE_AUTH_V1_VERSION};
 pub mod offloader;
 mod pack;
 pub use pack::{PackError, Packer};
@@ -32,7 +38,7 @@ mod writer;
 pub use backend::{Backend, BackendError, Body, End, Local, local_store};
 pub use layer::Layer;
 pub use page_writer::{PageStoreWriter, PageWriterSettings};
-pub use sink::{AfterLanding, LandedIndex, LayerSink, SealedFileSink};
+pub use sink::{AfterLanding, FileDestination, LandedIndex, LayerSink, SealedFileSink};
 pub use store_file::SealedFile;
 
 #[cfg(test)]
@@ -617,7 +623,7 @@ impl PersistStore {
             "Extracting WAL bytes for queue '{}' from {} bytes of store content",
             queue.short(), content.len());
 
-        let (file_auth, auth_size) = header::FileAuthentication::from_bytes(&content)?;
+        let (file_auth, auth_size) = AnyFileAuthentication::from_bytes(&content)?;
 
         let content_after_auth = &content[auth_size..];
         let (store_header, header_size) =
@@ -625,13 +631,19 @@ impl PersistStore {
 
         if verify_signatures {
             let header_bytes = &content_after_auth[..header_size];
-            self.crypto_ctx
-                .verify(header_bytes, &file_auth.header_signature)
+            file_auth
+                .verify_header(&self.crypto_ctx, queue, file_id, header_bytes)
                 .map_err(|_| StoreError::SignatureVerificationFailed)?;
 
             let encrypted_content = &content_after_auth[header_size..];
-            self.crypto_ctx
-                .verify(encrypted_content, &file_auth.content_signature)
+            file_auth
+                .verify_content(
+                    &self.crypto_ctx,
+                    queue,
+                    file_id,
+                    header_bytes,
+                    encrypted_content,
+                )
                 .map_err(|_| StoreError::SignatureVerificationFailed)?;
         }
 

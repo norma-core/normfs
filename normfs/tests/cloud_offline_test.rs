@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use normfs::{CloudSettings, Error, NormFS, NormFsSettings, Persist, QueueSettings, ReadPosition};
+use normfs::{Error, NormFS, NormFsSettings, Persist, QueueSettings, ReadPosition, S3Settings};
 use normfs_cloud::S3Client;
 use normfs_wal::WalSettings;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -149,9 +149,9 @@ async fn pipe(client: TcpStream, upstream: SocketAddr, link: Arc<Mutex<Link>>) {
     }
 }
 
-fn s3_from_env() -> Option<CloudSettings> {
+fn s3_from_env() -> Option<S3Settings> {
     let endpoint = std::env::var("S3_ENDPOINT_URL").ok()?;
-    Some(CloudSettings {
+    Some(S3Settings {
         endpoint,
         bucket: std::env::var("S3_BUCKET").unwrap_or_else(|_| "normfs-test".to_string()),
         region: std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".to_string()),
@@ -168,7 +168,7 @@ fn s3_from_env() -> Option<CloudSettings> {
     })
 }
 
-fn client(cloud: &CloudSettings) -> S3Client {
+fn client(cloud: &S3Settings) -> S3Client {
     S3Client::new(
         url::Url::parse(&cloud.endpoint).unwrap(),
         cloud.bucket.clone(),
@@ -180,7 +180,7 @@ fn client(cloud: &CloudSettings) -> S3Client {
 }
 
 /// The bucket behind a proxy, or `None` to skip: no S3 configured.
-async fn s3_behind_proxy(link: Link) -> Option<(CloudSettings, CloudSettings, Proxy)> {
+async fn s3_behind_proxy(link: Link) -> Option<(S3Settings, S3Settings, Proxy)> {
     let direct = s3_from_env()?;
     client(&direct).create_bucket().await.expect("bucket");
     let url = url::Url::parse(&direct.endpoint).unwrap();
@@ -190,16 +190,14 @@ async fn s3_behind_proxy(link: Link) -> Option<(CloudSettings, CloudSettings, Pr
         .next()
         .unwrap();
     let proxy = Proxy::start(upstream, link).await;
-    let proxied = CloudSettings {
-        endpoint: proxy.endpoint(),
-        ..direct.clone()
-    };
+    let mut proxied = direct.clone();
+    proxied.endpoint = proxy.endpoint();
     Some((direct, proxied, proxy))
 }
 
 /// Credentials that would work, at an endpoint that answers nothing.
-fn unreachable(endpoint: String) -> CloudSettings {
-    CloudSettings {
+fn unreachable(endpoint: String) -> S3Settings {
+    S3Settings {
         endpoint,
         bucket: "normfs-test".to_string(),
         region: "us-east-1".to_string(),
@@ -209,7 +207,7 @@ fn unreachable(endpoint: String) -> CloudSettings {
     }
 }
 
-fn settings(cloud: CloudSettings) -> NormFsSettings {
+fn settings(cloud: S3Settings) -> NormFsSettings {
     NormFsSettings {
         mem_page_size: PAGE,
         max_memory_usage: 64 * 1024,
@@ -219,13 +217,13 @@ fn settings(cloud: CloudSettings) -> NormFsSettings {
             flush_max_retries: 3,
             ..Default::default()
         },
-        cloud_settings: Some(cloud),
+        cloud_settings: Some(cloud.into()),
         queue_settings: QueueSettings::all_active().with_default_persist(Persist::CLOUD),
         ..NormFsSettings::all_active()
     }
 }
 
-async fn open(root: &Path, cloud: &CloudSettings) -> NormFS {
+async fn open(root: &Path, cloud: &S3Settings) -> NormFS {
     NormFS::new(root.to_path_buf(), settings(cloud.clone()))
         .await
         .unwrap()
@@ -294,7 +292,7 @@ async fn ids(fs: &NormFS, queue: &normfs::QueueId, from: u64, span: u64) -> Vec<
     ids
 }
 
-async fn objects(direct: &CloudSettings, queue: &normfs::QueueId) -> usize {
+async fn objects(direct: &S3Settings, queue: &normfs::QueueId) -> usize {
     client(direct)
         .list_objects(&format!("{}/", direct.prefix), None)
         .await
@@ -344,7 +342,7 @@ fn pointer(root: &Path, queue: &normfs::QueueId) -> Vec<String> {
 
 /// An instance that has seen the queue before: its pointer says file 2 landed
 /// and no id past 7 was uploaded.
-async fn recorded(root: &Path, cloud: &CloudSettings) -> normfs::QueueId {
+async fn recorded(root: &Path, cloud: &S3Settings) -> normfs::QueueId {
     let fs = open(root, cloud).await;
     let queue = fs.resolve("cam0");
     fs.close().await.unwrap();
@@ -358,7 +356,7 @@ async fn recorded(root: &Path, cloud: &CloudSettings) -> normfs::QueueId {
 
 /// Holds the port and drops every connection: a port given back could be
 /// handed to a `fake_bucket` of a test running alongside, which answers.
-fn refusing() -> CloudSettings {
+fn refusing() -> S3Settings {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -372,7 +370,7 @@ fn refusing() -> CloudSettings {
 }
 
 /// An S3 lookalike that answers every request the same way.
-async fn fake_bucket(status: u16, body: &'static str) -> CloudSettings {
+async fn fake_bucket(status: u16, body: &'static str) -> S3Settings {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -398,7 +396,7 @@ async fn fake_bucket(status: u16, body: &'static str) -> CloudSettings {
 }
 
 /// An instance whose seed exists but whose pointers are gone.
-async fn known_instance(root: &Path, cloud: &CloudSettings) -> normfs::QueueId {
+async fn known_instance(root: &Path, cloud: &S3Settings) -> normfs::QueueId {
     let fs = open(root, cloud).await;
     let queue = fs.resolve("cam0");
     fs.close().await.unwrap();
@@ -460,14 +458,14 @@ async fn a_fresh_instance_reopens_a_queue_after_what_it_wrote() {
     fs.close().await.unwrap();
 }
 
-async fn object(direct: &CloudSettings, queue: &normfs::QueueId, file: u64) -> Option<Bytes> {
+async fn object(direct: &S3Settings, queue: &normfs::QueueId, file: u64) -> Option<Bytes> {
     client(direct)
         .get_object(&queue.to_cloud_key(&format!("{}/", direct.prefix), &UintN::from(file)))
         .await
         .unwrap()
 }
 
-fn persist_settings(cloud: &CloudSettings, persist: Persist) -> NormFsSettings {
+fn persist_settings(cloud: &S3Settings, persist: Persist) -> NormFsSettings {
     let mut settings = settings(cloud.clone());
     settings.queue_settings = QueueSettings::all_active().with_default_persist(persist);
     settings
@@ -1043,7 +1041,7 @@ async fn write_page(fs: &NormFS, queue: &normfs::QueueId, page: usize) {
     }
 }
 
-fn settings_paged(cloud: CloudSettings, page: usize) -> NormFsSettings {
+fn settings_paged(cloud: S3Settings, page: usize) -> NormFsSettings {
     NormFsSettings {
         mem_page_size: page,
         max_memory_usage: 4 * page,

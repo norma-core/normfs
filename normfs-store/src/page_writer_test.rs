@@ -66,6 +66,7 @@ fn settings(close_max_attempts: u32) -> PageWriterSettings {
 /// Lands only when the test hands it a permit, and remembers what it landed.
 struct GatedSink {
     permits: Semaphore,
+    failed: std::sync::atomic::AtomicBool,
     landed: Mutex<Vec<(UintN, Option<UintN>)>>,
 }
 
@@ -73,6 +74,7 @@ impl GatedSink {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             permits: Semaphore::new(0),
+            failed: std::sync::atomic::AtomicBool::new(false),
             landed: Mutex::new(Vec::new()),
         })
     }
@@ -92,7 +94,11 @@ impl SealedFileSink for GatedSink {
         Box::pin(async move {
             match self.permits.try_acquire() {
                 Ok(permit) => permit.forget(),
-                Err(_) => return Err(std::io::Error::other("sink held")),
+                Err(_) => {
+                    self.failed
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    return Err(std::io::Error::other("sink held"));
+                }
             }
             self.landed
                 .lock()
@@ -170,6 +176,51 @@ async fn nothing_is_reported_durable_before_the_sink_returns() {
     assert_eq!(sink.landed(), vec![(UintN::one(), Some(UintN::from(1u64)))]);
     assert_eq!(f.pool.durable_before(), 2);
     assert_eq!(next_id(&mut f.written_rx).await, UintN::from(1u64));
+}
+
+struct SwitchSink(Mutex<Arc<dyn SealedFileSink>>);
+
+impl SealedFileSink for SwitchSink {
+    fn pin_for_file(&self) -> std::io::Result<Option<Arc<dyn SealedFileSink>>> {
+        Ok(Some(self.0.lock().unwrap().clone()))
+    }
+
+    fn land<'a>(
+        &'a self,
+        _: &'a QueueId,
+        _: &'a UintN,
+        _: &'a SealedFile,
+    ) -> Pin<Box<dyn Future<Output = std::io::Result<()>> + Send + 'a>> {
+        panic!("page writer must land on the pinned destination");
+    }
+}
+
+#[tokio::test]
+async fn changed_destination_takes_the_next_file_after_retrying_the_current_file() {
+    let mut f = fixture(4);
+    let original = GatedSink::new();
+    let replacement = GatedSink::new();
+    let routed = Arc::new(SwitchSink(Mutex::new(original.clone())));
+    let writer = start(&f, routed.clone(), 32);
+
+    for id in 0..3 {
+        f.pool.place(id, &RECORD).await.unwrap();
+    }
+    eventually(|| original.failed.load(std::sync::atomic::Ordering::Acquire)).await;
+    assert_eq!(f.pool.durable_before(), 0);
+
+    replacement.permits.add_permits(1);
+    *routed.0.lock().unwrap() = replacement.clone();
+    original.permits.add_permits(1);
+    assert_eq!(next_id(&mut f.written_rx).await, UintN::one());
+    assert!(writer.close().await);
+
+    assert_eq!(original.landed(), [(UintN::one(), Some(UintN::one()))]);
+    assert_eq!(
+        replacement.landed(),
+        [(UintN::from(2u64), Some(UintN::from(2u64)))]
+    );
+    assert!(f.pool.is_fully_durable());
 }
 
 #[tokio::test]

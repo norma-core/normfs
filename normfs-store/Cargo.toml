@@ -15,14 +15,15 @@ c-libs = ["dep:zstd", "dep:zstd-sys"]
 pure-rust = ["dep:ruzstd"]
 
 [dependencies]
+globset = "0.4"
 log = "0.4.35"
-uintn = { version = "0.4.13", path = "../uintn-rs" }
-normfs-types = { version = "0.4.13", path = "../normfs-types" }
-normfs-crypto = { version = "0.4.13", path = "../normfs-crypto" }
+uintn = { version = "0.5.0", path = "../uintn-rs" }
+normfs-types = { version = "0.5.0", path = "../normfs-types" }
+normfs-crypto = { version = "0.5.0", path = "../normfs-crypto" }
 tokio = { version = "1.54.1", features = ["full"] }
 bytes = "1.12.2"
-normfs-wal = { version = "0.4.13", path = "../normfs-wal" }
-normfs-fs = { version = "0.4.13", path = "../normfs-fs" }
+normfs-wal = { version = "0.5.0", path = "../normfs-wal" }
+normfs-fs = { version = "0.5.0", path = "../normfs-fs" }
 
 # Compression libraries - C bindings (default, faster for zstd)
 zstd = { version = "0.14.5", optional = true, default-features = false, features = ["experimental"] }

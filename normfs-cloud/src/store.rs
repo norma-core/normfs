@@ -4,7 +4,7 @@ use normfs_types::{DataSource, QueueId};
 use std::sync::Arc;
 use uintn::UintN;
 
-use crate::client::S3Client;
+use crate::CloudClient;
 use crate::errors::CloudError;
 use crate::paths;
 
@@ -12,22 +12,64 @@ use crate::paths;
 /// HEAD that reads its size back; S3 and its lookalikes are read-after-write
 /// consistent for a new key, so the HEAD is the verification and nothing has
 /// to wait for it. Appending, deleting and listing answer `Unsupported`.
-pub struct S3Store {
-    client: Arc<S3Client>,
+pub struct CloudStore {
+    client: Arc<CloudClient>,
     prefix: String,
+    create_only: bool,
 }
 
-impl S3Store {
-    pub fn new(client: Arc<S3Client>, prefix: &str) -> Self {
+impl CloudStore {
+    pub fn new(client: Arc<CloudClient>, prefix: &str) -> Self {
         let prefix = if prefix.is_empty() || prefix.ends_with('/') {
             prefix.to_string()
         } else {
             format!("{prefix}/")
         };
-        Self { client, prefix }
+        Self {
+            client,
+            prefix,
+            create_only: false,
+        }
     }
 
-    pub fn client(&self) -> &Arc<S3Client> {
+    pub fn with_create_only(mut self) -> Self {
+        self.create_only = true;
+        self
+    }
+
+    /// Validate write access and that a gateway honors conditional PUTs,
+    /// using one zero-length object per instance and destination.
+    pub async fn check_destination(&self, instance_id: &str) -> Result<(), BackendError> {
+        let key = format!("{}{instance_id}/.normfs-upload-check", self.prefix);
+        let status = self.client.put_bytes(&key, Bytes::new(), true).await?;
+        if status != 200 && status != 412 {
+            return Err(BackendError::Status(status));
+        }
+        if status == 200 {
+            let status = self.client.put_bytes(&key, Bytes::new(), true).await?;
+            if status != 412 {
+                return Err(BackendError::Io(std::io::Error::other(format!(
+                    "destination did not reject a second conditional write (HTTP {status})"
+                ))));
+            }
+        }
+        if self.client.head_object(&key).await? != Some(0)
+            || !self.client.object_matches(&key, b"").await?
+        {
+            return Err(BackendError::Io(std::io::Error::other(
+                "destination did not return the empty upload check object",
+            )));
+        }
+        let list = self.client.list_objects(&key, None).await?;
+        if !list.contents.iter().any(|entry| entry.key == key) {
+            return Err(BackendError::Io(std::io::Error::other(
+                "destination did not list the upload check object",
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn client(&self) -> &Arc<CloudClient> {
         &self.client
     }
 
@@ -57,7 +99,7 @@ impl From<CloudError> for BackendError {
     }
 }
 
-impl Backend for S3Store {
+impl Backend for CloudStore {
     fn source(&self) -> DataSource {
         DataSource::Cloud
     }
@@ -86,10 +128,22 @@ impl Backend for S3Store {
                         runs.iter().for_each(|r| out.extend_from_slice(r));
                         out.freeze()
                     };
-                    self.client.put_object(&key, data).await?
+                    let status = self
+                        .client
+                        .put_bytes(&key, data.clone(), self.create_only)
+                        .await?;
+                    if self.create_only
+                        && status == 412
+                        && self.client.object_matches(&key, &data).await?
+                    {
+                        return Ok(());
+                    }
+                    status
                 }
                 Body::Stream { file, len } => {
-                    self.client.put_object_stream(&key, file, len).await?
+                    self.client
+                        .put_reader(&key, file, len, self.create_only)
+                        .await?
                 }
             };
             self.verify(&key, len, status).await
@@ -161,3 +215,5 @@ impl Backend for S3Store {
         })
     }
 }
+
+pub type S3Store = CloudStore;

@@ -19,6 +19,16 @@ use crate::store_file::{self, SealedFile};
 /// implementation returns only after its own fsync or upload verification,
 /// never on a queued write.
 pub trait SealedFileSink: Send + Sync {
+    /// Snapshot a changing destination before choosing the file ID, and keep it
+    /// through retries: a failed reply can follow an already committed upload.
+    fn pin_for_file(&self) -> io::Result<Option<Arc<dyn SealedFileSink>>> {
+        Ok(None)
+    }
+
+    fn select_file(&self, _first: u64, _last: u64) -> io::Result<FileDestination> {
+        self.pin_for_file().map(FileDestination::Persistent)
+    }
+
     fn land<'a>(
         &'a self,
         queue: &'a QueueId,
@@ -35,6 +45,12 @@ pub trait SealedFileSink: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = io::Result<UintN>> + Send + 'a>> {
         Box::pin(std::future::ready(Ok(planned.clone())))
     }
+}
+
+pub enum FileDestination {
+    Persistent(Option<Arc<dyn SealedFileSink>>),
+    /// The caller configured these entries to live only in the memory ring.
+    Volatile,
 }
 
 /// Where a queue whose files are kept nowhere local records what it sent to

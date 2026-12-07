@@ -4,6 +4,7 @@ use aes_gcm::{
     aead::{Aead, AeadInOut, KeyInit},
     Aes256Gcm, Nonce, Tag,
 };
+use aws_lc_rs::signature::PqdsaKeyPair;
 use bytes::Bytes;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier};
 use hkdf::Hkdf;
@@ -12,7 +13,8 @@ use rand_chacha::ChaCha20Rng;
 use rand_core::{Rng, SeedableRng};
 use sha2::{Digest, Sha256};
 use uintn::UintN;
-use zeroize::ZeroizeOnDrop;
+
+use crate::signature::{self, PublicSigningKey, TypedSignature};
 
 use crate::seed::{Seed, SeedError};
 
@@ -24,6 +26,7 @@ pub enum CryptoError {
     Decryption,
     InvalidNonce,
     Verification,
+    Signing,
 }
 
 impl std::fmt::Display for CryptoError {
@@ -35,6 +38,7 @@ impl std::fmt::Display for CryptoError {
             CryptoError::Decryption => write!(f, "Decryption failed"),
             CryptoError::InvalidNonce => write!(f, "Invalid nonce size"),
             CryptoError::Verification => write!(f, "Signature verification failed"),
+            CryptoError::Signing => write!(f, "Signature generation failed"),
         }
     }
 }
@@ -54,13 +58,20 @@ impl From<SeedError> for CryptoError {
     }
 }
 
-#[derive(ZeroizeOnDrop)]
 pub struct CryptoContext {
     seed: Seed,
     signing_key: SigningKey,
+    pq_signing_key: PqdsaKeyPair,
     instance_id: [u8; 32],
-    #[zeroize(skip)]
     instance_id_hex: String,
+}
+
+impl Drop for CryptoContext {
+    fn drop(&mut self) {
+        self.seed.clear();
+        // The key owners wipe their allocations in Drop: dalek for Ed25519;
+        // AWS-LC EVP_PKEY_free/PQDSA_KEY_free/OPENSSL_free for ML-DSA.
+    }
 }
 
 impl CryptoContext {
@@ -72,6 +83,7 @@ impl CryptoContext {
 
     pub fn open<P: AsRef<Path>>(data_dir: P) -> Result<Self, CryptoError> {
         let seed = Seed::open(data_dir)?;
+        let pq_signing_key = signature::derive_key(seed.as_bytes())?;
 
         let mut rng = ChaCha20Rng::from_seed(*seed.as_bytes());
         let signing_key = SigningKey::generate(&mut rng);
@@ -83,6 +95,7 @@ impl CryptoContext {
         Ok(Self {
             seed,
             signing_key,
+            pq_signing_key,
             instance_id,
             instance_id_hex,
         })
@@ -98,6 +111,22 @@ impl CryptoContext {
 
     pub fn instance_id_bytes(&self) -> Bytes {
         Bytes::copy_from_slice(&self.instance_id)
+    }
+
+    pub fn public_key_bytes(&self) -> [u8; 32] {
+        self.signing_key.verifying_key().to_bytes()
+    }
+
+    pub fn public_signing_key(&self) -> PublicSigningKey {
+        signature::public_key(&self.pq_signing_key)
+    }
+
+    pub fn sign_typed(&self, data: &[u8]) -> Result<TypedSignature, CryptoError> {
+        signature::sign(&self.pq_signing_key, data)
+    }
+
+    pub fn verify_typed(&self, data: &[u8], signature: &TypedSignature) -> Result<(), CryptoError> {
+        self.public_signing_key().verify(data, signature)
     }
 
     pub fn sign(&self, data: &[u8]) -> Signature {

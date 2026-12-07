@@ -49,10 +49,7 @@ async fn ids_are_reserved_before_an_upload_that_lands_but_reports_failure() {
     );
     let queue = QueueIdResolver::new("inst").resolve("cam");
     let header_len = 8;
-    let whole = Bytes::from(vec![
-        0u8;
-        crate::header::FileAuthentication::SIZE + header_len + 8
-    ]);
+    let whole = Bytes::from(vec![0u8; crate::FILE_AUTH_V1_SIZE + header_len + 8]);
     let file = SealedFile::contiguous(whole, header_len, UintN::from(4u64), UintN::from(3u64), 0);
     let file_id = UintN::from(2u64);
 

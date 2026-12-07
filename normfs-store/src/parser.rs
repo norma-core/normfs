@@ -3,8 +3,9 @@ use normfs_crypto::CryptoContext;
 use normfs_types::QueueId;
 use uintn::UintN;
 
+use crate::AnyFileAuthentication;
 use crate::StoreError;
-use crate::header::{CompressionType, FileAuthentication};
+use crate::header::CompressionType;
 use crate::store_header_v1::AnyStoreHeader;
 
 /// Reads the store header of a store file, which starts after the
@@ -15,7 +16,7 @@ use crate::store_header_v1::AnyStoreHeader;
 /// file's first bytes straight to `AnyStoreHeader::from_bytes` does not fail
 /// on the version — it reads the signature block as a V0 header.
 pub fn parse_store_header(store_file_bytes: &[u8]) -> Result<(AnyStoreHeader, usize), StoreError> {
-    let (_, auth_size) = FileAuthentication::from_bytes(store_file_bytes)?;
+    let (_, auth_size) = AnyFileAuthentication::from_bytes(store_file_bytes)?;
     let (store_header, header_size) = AnyStoreHeader::from_bytes(&store_file_bytes[auth_size..])?;
 
     Ok((store_header, auth_size + header_size))
@@ -28,20 +29,20 @@ pub fn extract_wal_header(
     file_id: &UintN,
     verify_signatures: bool,
 ) -> Result<normfs_wal::WalHeader, StoreError> {
-    let (file_auth, auth_size) = FileAuthentication::from_bytes(store_file_bytes)?;
+    let (file_auth, auth_size) = AnyFileAuthentication::from_bytes(store_file_bytes)?;
 
     let content_after_auth = &store_file_bytes[auth_size..];
     let (store_header, header_size) = AnyStoreHeader::from_bytes(content_after_auth)?;
 
     if verify_signatures {
         let header_bytes = &content_after_auth[..header_size];
-        crypto_ctx
-            .verify(header_bytes, &file_auth.header_signature)
+        file_auth
+            .verify_header(crypto_ctx, queue_id, file_id, header_bytes)
             .map_err(|_| StoreError::SignatureVerificationFailed)?;
 
         let content_bytes = &content_after_auth[header_size..];
-        crypto_ctx
-            .verify(content_bytes, &file_auth.content_signature)
+        file_auth
+            .verify_content(crypto_ctx, queue_id, file_id, header_bytes, content_bytes)
             .map_err(|_| StoreError::SignatureVerificationFailed)?;
     }
 

@@ -26,14 +26,17 @@ async fn cloud_recovery_failure(list_succeeds: bool, object_status: u16) {
     settings.queue_settings = QueueSettings::all_active().with_default_persist(Persist::CLOUD);
     settings.wal_settings.flush_max_retries = 2;
     settings.wal_settings.flush_retry_delay = Duration::from_millis(1);
-    settings.cloud_settings = Some(normfs::CloudSettings {
-        endpoint,
-        bucket: "test".into(),
-        region: "us-east-1".into(),
-        access_key: "test".into(),
-        secret_key: "test".into(),
-        prefix: "test".into(),
-    });
+    settings.cloud_settings = Some(
+        normfs::S3Settings {
+            endpoint,
+            bucket: "test".into(),
+            region: "us-east-1".into(),
+            access_key: "test".into(),
+            secret_key: "test".into(),
+            prefix: "test".into(),
+        }
+        .into(),
+    );
     let fs = NormFS::new(temp.path().to_path_buf(), settings.clone())
         .await
         .unwrap();
@@ -241,14 +244,17 @@ async fn a_cloud_outage_is_a_cloud_error_not_a_missing_queue() {
     let temp = tempfile::tempdir().unwrap();
     let mut settings = NormFsSettings::all_active();
     settings.queue_settings = QueueSettings::all_active().with_default_persist(Persist::CLOUD);
-    settings.cloud_settings = Some(normfs::CloudSettings {
-        endpoint,
-        bucket: "test".into(),
-        region: "us-east-1".into(),
-        access_key: "test".into(),
-        secret_key: "test".into(),
-        prefix: "test".into(),
-    });
+    settings.cloud_settings = Some(
+        normfs::S3Settings {
+            endpoint,
+            bucket: "test".into(),
+            region: "us-east-1".into(),
+            access_key: "test".into(),
+            secret_key: "test".into(),
+            prefix: "test".into(),
+        }
+        .into(),
+    );
     let queue = normfs_types::QueueIdResolver::new("0000").resolve("/outage/q");
     std::fs::write(
         temp.path().join(".memory_pointers"),
