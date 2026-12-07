@@ -1,4 +1,4 @@
-use normfs_store::offloader::QueueOffloader;
+use normfs_store::offloader::{QueueOffloader, UploadTarget};
 use normfs_store::{Backend, Layer};
 use normfs_types::events::EventSink;
 use normfs_types::QueueId;
@@ -19,7 +19,7 @@ pub(crate) struct Offloaders {
 
 enum Destination {
     Fixed(Arc<Layer>),
-    Live(watch::Receiver<Option<Arc<Layer>>>),
+    Live(watch::Receiver<Option<Arc<UploadTarget>>>),
 }
 
 impl Offloaders {
@@ -40,7 +40,7 @@ impl Offloaders {
 
     pub(crate) fn live(
         from: Arc<Layer>,
-        to: watch::Receiver<Option<Arc<Layer>>>,
+        to: watch::Receiver<Option<Arc<UploadTarget>>>,
         wal: Arc<dyn Backend>,
         events: EventSink,
     ) -> Self {

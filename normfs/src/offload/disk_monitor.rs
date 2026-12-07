@@ -482,7 +482,7 @@ struct QueueMonitor {
 }
 
 struct LiveRetention {
-    activated: Arc<RwLock<bool>>,
+    history: Arc<RwLock<crate::cloud_target::OffloadHistory>>,
     local: Arc<Layer>,
 }
 
@@ -670,14 +670,15 @@ impl QueueMonitor {
             to_free
         );
 
-        let activated = match &self.live_retention {
-            Some(retention) => Some(retention.activated.read().await),
+        let history = match &self.live_retention {
+            Some(retention) => Some(retention.history.read().await),
             None => None,
         };
-        let offloader = self
-            .offloader
-            .as_ref()
-            .filter(|_| activated.as_deref() != Some(&false));
+        let offloader = self.offloader.as_ref().filter(|_| {
+            history
+                .as_deref()
+                .is_none_or(|history| history.pending_possible(&self.queue_id))
+        });
         let mut bound = match offloader {
             None => None,
             Some(offloader) => match offloader.get_latest_offloaded_id().await {
@@ -967,10 +968,10 @@ impl DiskMonitor {
 
     pub(crate) fn with_live_retention(
         mut self,
-        activated: Arc<RwLock<bool>>,
+        history: Arc<RwLock<crate::cloud_target::OffloadHistory>>,
         local: Arc<Layer>,
     ) -> Self {
-        self.live_retention = Some(Arc::new(LiveRetention { activated, local }));
+        self.live_retention = Some(Arc::new(LiveRetention { history, local }));
         self
     }
 

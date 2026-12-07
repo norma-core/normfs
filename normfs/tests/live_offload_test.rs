@@ -380,6 +380,63 @@ async fn direct_queue_can_use_memory_between_destinations_with_one_entry_sequenc
 }
 
 #[tokio::test]
+async fn open_queues_follow_live_exclusions_in_rule_order() {
+    let bucket = Bucket::start(true).await;
+    for persist in [Persist::STORE, Persist::CLOUD] {
+        let root = tempfile::tempdir().unwrap();
+        let settings = NormFsSettings {
+            live_offload: true,
+            system_queue: false,
+            cloud_settings: Some(bucket.bearer()),
+            cloud_exclude: vec!["!*/video/tx".into(), "*/video/*".into()],
+            queue_settings: QueueSettings::all_active().with_default_persist(Persist {
+                cloud: true,
+                ..persist
+            }),
+            ..Default::default()
+        };
+        let fs = NormFS::new(root.path().to_path_buf(), settings)
+            .await
+            .unwrap();
+        let camera = fs.resolve("video/camera");
+        let control = fs.resolve("video/tx");
+        for queue in [&camera, &control] {
+            fs.ensure_queue_exists_for_write(queue).await.unwrap();
+            fs.enqueue(queue, full_page_record("before")).await.unwrap();
+            fs.flush_queue(queue).await.unwrap();
+        }
+        let first = UintN::one();
+        bucket
+            .wait_for_file(&control.to_cloud_key("", &first))
+            .await;
+        assert!(!bucket.contains(&camera.to_cloud_key("", &first)));
+        assert_eq!(
+            camera.to_store_path(root.path(), &first).exists(),
+            persist.store
+        );
+
+        fs.prepare_offload_excluding(Some(&bucket.bearer()), &["*/video/tx".into()])
+            .await
+            .unwrap()
+            .apply();
+        assert_eq!(
+            fs.enqueue(&camera, full_page_record("after"))
+                .await
+                .unwrap(),
+            UintN::one()
+        );
+        fs.flush_queue(&camera).await.unwrap();
+        bucket.wait_for_file(&camera.to_cloud_key("", &first)).await;
+        fs.enqueue(&control, full_page_record("now excluded"))
+            .await
+            .unwrap();
+        fs.flush_queue(&control).await.unwrap();
+        assert!(!bucket.contains(&control.to_cloud_key("", &UintN::from(2u64))));
+        fs.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn restart_keeps_pending_files_after_offload_has_been_enabled() {
     let bucket = Bucket::start(true).await;
     for activate in [false, true] {
@@ -402,13 +459,12 @@ async fn restart_keeps_pending_files_after_offload_has_been_enabled() {
         {
             let fs = NormFS::new(path.clone(), settings.clone()).await.unwrap();
             queue = fs.resolve("recordings");
-            if activate {
-                fs.prepare_offload(Some(&bucket.bearer()))
-                    .await
-                    .unwrap()
-                    .apply();
-                fs.prepare_offload(None).await.unwrap().apply();
-            }
+            let excluded = if activate { "*/other" } else { "*/recordings" };
+            fs.prepare_offload_excluding(Some(&bucket.bearer()), &[excluded.into()])
+                .await
+                .unwrap()
+                .apply();
+            fs.prepare_offload(None).await.unwrap().apply();
             fs.ensure_queue_exists_for_write(&queue).await.unwrap();
             fs.enqueue(&queue, full_page_record("local")).await.unwrap();
             fs.flush_queue(&queue).await.unwrap();

@@ -16,6 +16,7 @@ pure-rust = ["dep:ruzstd"]
 
 [dependencies]
 log = "0.4"
+globset = "0.4"
 uintn = { version = "0.4.12", path = "../uintn-rs" }
 normfs-types = { version = "0.4.12", path = "../normfs-types" }
 normfs-crypto = { version = "0.4.12", path = "../normfs-crypto" }

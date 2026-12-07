@@ -60,6 +60,52 @@ pub struct QueueOffloader {
     worker: JoinHandle<()>,
 }
 
+#[derive(Clone)]
+pub struct UploadFilter {
+    rules: globset::GlobSet,
+    excludes: Vec<bool>,
+}
+
+impl UploadFilter {
+    /// The first matching rule wins. A rule prefixed by `!` keeps its matches enabled.
+    pub fn new(patterns: &[String]) -> Result<Self, globset::Error> {
+        let mut builder = globset::GlobSetBuilder::new();
+        let mut excludes = Vec::with_capacity(patterns.len());
+        for pattern in patterns {
+            let allow = pattern.strip_prefix('!');
+            builder.add(globset::Glob::new(allow.unwrap_or(pattern))?);
+            excludes.push(allow.is_none());
+        }
+        Ok(Self {
+            rules: builder.build()?,
+            excludes,
+        })
+    }
+
+    pub fn allows(&self, queue: &QueueId) -> bool {
+        !self
+            .rules
+            .matches(queue.as_str())
+            .first()
+            .is_some_and(|&index| self.excludes[index])
+    }
+}
+
+pub struct UploadTarget {
+    layer: Arc<Layer>,
+    filter: UploadFilter,
+}
+
+impl UploadTarget {
+    pub fn new(layer: Arc<Layer>, filter: UploadFilter) -> Self {
+        Self { layer, filter }
+    }
+
+    pub fn layer_for(&self, queue: &QueueId) -> Option<Arc<Layer>> {
+        self.filter.allows(queue).then(|| self.layer.clone())
+    }
+}
+
 impl Drop for QueueOffloader {
     fn drop(&mut self) {
         self.worker.abort();
@@ -103,7 +149,7 @@ impl QueueOffloader {
     /// unconfigured destination holds files on disk until one is available.
     pub async fn follow(
         from: Arc<Layer>,
-        to: watch::Receiver<Option<Arc<Layer>>>,
+        to: watch::Receiver<Option<Arc<UploadTarget>>>,
         wal: Option<Arc<dyn Backend>>,
         queue_id: QueueId,
         events: EventSink,
@@ -159,7 +205,16 @@ impl QueueOffloader {
         mut destination: Destination,
     ) {
         if let Destination::Changing(updates) = &mut destination {
-            if updates.wait_for(Option::is_some).await.is_err() {
+            if updates
+                .wait_for(|target| {
+                    target
+                        .as_ref()
+                        .and_then(|target| target.layer_for(&worker.queue_id))
+                        .is_some()
+                })
+                .await
+                .is_err()
+            {
                 return;
             }
             // Files published so far will be found by the initial store scan.
@@ -190,7 +245,7 @@ impl QueueOffloader {
                 scanned = worker.queue_existing(&shared, &mut scan_failures).await;
                 scan_at = Instant::now() + RETRY_DELAY;
             }
-            let active = destination.current();
+            let active = destination.current(&worker.queue_id);
             let can_retry = |tried: &Tried| active.is_some() || tried.destination.is_some();
             let has_retry = later.values().any(can_retry);
             if has_retry && Instant::now() >= retry_at {
@@ -461,14 +516,17 @@ struct Tried {
 
 enum Destination {
     Fixed(Arc<Layer>),
-    Changing(watch::Receiver<Option<Arc<Layer>>>),
+    Changing(watch::Receiver<Option<Arc<UploadTarget>>>),
 }
 
 impl Destination {
-    fn current(&self) -> Option<Arc<Layer>> {
+    fn current(&self, queue: &QueueId) -> Option<Arc<Layer>> {
         match self {
             Self::Fixed(to) => Some(to.clone()),
-            Self::Changing(updates) => updates.borrow().clone(),
+            Self::Changing(updates) => updates
+                .borrow()
+                .as_ref()
+                .and_then(|target| target.layer_for(queue)),
         }
     }
 

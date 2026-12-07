@@ -1621,6 +1621,7 @@ dependencies = [
  "bytes",
  "cc",
  "criterion 0.4.0",
+ "globset",
  "log",
  "lzma-rust2",
  "normfs-crypto",

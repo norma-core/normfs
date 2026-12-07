@@ -2,7 +2,7 @@ use crate::DiskUsage;
 use crate::backend::{Backend, BackendError, BackendFuture, Body, End, local_store};
 use crate::header::{CompressionType, EncryptionType};
 use crate::layer::Layer;
-use crate::offloader::QueueOffloader;
+use crate::offloader::{QueueOffloader, UploadFilter, UploadTarget};
 use crate::store_file;
 use bytes::Bytes;
 use normfs_crypto::CryptoContext;
@@ -942,6 +942,13 @@ async fn a_retry_looks_whether_the_failed_put_landed() {
     assert_eq!(ops.iter().filter(|op| **op == "put").count(), 1, "{ops:?}");
 }
 
+fn live_target(remote: &Arc<Memory>) -> Arc<UploadTarget> {
+    Arc::new(UploadTarget::new(
+        Arc::new(Layer::new(remote.clone(), None, true)),
+        UploadFilter::new(&[]).unwrap(),
+    ))
+}
+
 #[tokio::test]
 async fn offload_resumes_on_enable_and_retries_the_current_file_on_its_original_destination() {
     let temp = tempfile::TempDir::new().unwrap();
@@ -963,7 +970,7 @@ async fn offload_resumes_on_enable_and_retries_the_current_file_on_its_original_
     .await;
 
     assert_eq!(offloader.get_latest_offloaded_id().await, None);
-    active.send_replace(Some(Arc::new(Layer::new(first.clone(), None, true))));
+    active.send_replace(Some(live_target(&first)));
     wait_for("the first destination to reject file 1", async || {
         recorded.0.lock().unwrap().iter().any(
             |e| matches!(e, SystemEvent::UploadFailed { file_id, .. } if file_id == &UintN::one()),
@@ -971,7 +978,7 @@ async fn offload_resumes_on_enable_and_retries_the_current_file_on_its_original_
     })
     .await;
     assert!(first.get(&queue, &UintN::one()).await.unwrap().is_none());
-    active.send_replace(Some(Arc::new(Layer::new(second.clone(), None, true))));
+    active.send_replace(Some(live_target(&second)));
     offloader.file_landed(UintN::one());
     put(local.as_ref(), &queue, 2).await;
     offloader.file_landed(UintN::from(2u64));
@@ -1021,8 +1028,7 @@ async fn different_bytes_under_an_existing_key_do_not_advance_the_eviction_bound
         .lock()
         .unwrap()
         .insert((queue.to_string(), UintN::one()), conflict.clone());
-    let (active, updates) =
-        tokio::sync::watch::channel(Some(Arc::new(Layer::new(remote.clone(), None, true))));
+    let (active, updates) = tokio::sync::watch::channel(Some(live_target(&remote)));
     let offloader = QueueOffloader::follow(
         Arc::new(Layer::new(local.clone(), None, false)),
         updates,
@@ -1045,7 +1051,7 @@ async fn different_bytes_under_an_existing_key_do_not_advance_the_eviction_bound
     );
 
     let replacement = Arc::new(Memory::default());
-    active.send_replace(Some(Arc::new(Layer::new(replacement.clone(), None, true))));
+    active.send_replace(Some(live_target(&replacement)));
     moved(&replacement, &queue, 1).await;
     wait_for(
         "the bound after moving the conflicting file elsewhere",

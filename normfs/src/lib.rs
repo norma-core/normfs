@@ -570,6 +570,7 @@ pub struct NormFsSettings {
     pub wal_settings: WalSettings,
     pub max_disk_usage_per_queue: Option<u64>,
     pub cloud_settings: Option<CloudSettings>,
+    pub cloud_exclude: Vec<String>,
     /// Allow cloud destinations to change at runtime. Local-store queues keep
     /// pending files; cloud-direct queues keep new entries in RAM when disabled.
     pub live_offload: bool,
@@ -606,6 +607,7 @@ impl Default for NormFsSettings {
             max_disk_usage_per_queue: None,
             wal_settings: Default::default(),
             cloud_settings: None,
+            cloud_exclude: Vec::new(),
             live_offload: false,
             queue_settings: Default::default(),
             memory_pointers_flush_interval: Duration::from_secs(5),
@@ -832,7 +834,10 @@ impl NormFS {
                 cloud_target::LiveOffload::open(
                     fs.clone(),
                     &path,
-                    settings.cloud_settings.is_some(),
+                    settings
+                        .cloud_settings
+                        .as_ref()
+                        .map(|_| settings.cloud_exclude.as_slice()),
                 )
                 .await?,
             )
@@ -976,7 +981,10 @@ impl NormFS {
         };
         if normfs.live_offload.is_some() && settings.cloud_settings.is_some() {
             match normfs
-                .prepare_offload(settings.cloud_settings.as_ref())
+                .prepare_offload_excluding(
+                    settings.cloud_settings.as_ref(),
+                    &settings.cloud_exclude,
+                )
                 .await
             {
                 Ok(prepared) => prepared.apply(),
@@ -1002,13 +1010,23 @@ impl NormFS {
     }
 
     pub fn offload_active(&self) -> bool {
-        self.cloud_layer().is_some()
+        self.live_offload
+            .as_ref()
+            .map_or_else(|| self.cloud.is_some(), |live| live.has_target())
     }
 
     /// Check a replacement without interrupting reads, writes or uploads.
     pub async fn prepare_offload(
         &self,
         config: Option<&CloudSettings>,
+    ) -> Result<PreparedOffload, Error> {
+        self.prepare_offload_excluding(config, &[]).await
+    }
+
+    pub async fn prepare_offload_excluding(
+        &self,
+        config: Option<&CloudSettings>,
+        exclude: &[String],
     ) -> Result<PreparedOffload, Error> {
         let live = self
             .live_offload
@@ -1017,15 +1035,16 @@ impl NormFS {
         Ok(live
             .prepare(
                 config,
+                exclude,
                 self.get_instance_id(),
                 self.settings.max_concurrent_uploads,
             )
             .await?)
     }
 
-    fn cloud_layer(&self) -> Option<Arc<Layer>> {
+    fn cloud_layer(&self, queue: &QueueId) -> Option<Arc<Layer>> {
         match &self.live_offload {
-            Some(live) => live.current(),
+            Some(live) => live.current_for(queue),
             None => self.cloud.clone(),
         }
     }
@@ -1688,7 +1707,7 @@ impl NormFS {
         let landed = self.memory_pointers.last_landed(queue);
         let recorded = self.memory_pointers.last_id(queue).is_some();
         let resume = |landed, unchecked| CloudResume { landed, unchecked };
-        let Some(cloud) = self.cloud_layer() else {
+        let Some(cloud) = self.cloud_layer(queue) else {
             if persist.cloud || !recorded || self.memory_pointers.is_settled(queue) {
                 return Ok(resume(landed, false));
             }
@@ -2397,7 +2416,7 @@ impl NormFS {
 
         if let Some(live) = &self.live_offload {
             self.reader_fsm
-                .with_cloud(live.current())
+                .with_cloud(live.current_for(queue))
                 .read(queue.clone(), position, limit, step, sender)
                 .await
         } else {
