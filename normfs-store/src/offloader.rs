@@ -6,7 +6,7 @@ use normfs_types::events::{EventSink, FileFacts, SystemEvent, UploadFailure};
 use normfs_wal::WAL_HEADER_V1_MIN_SIZE;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use uintn::UintN;
@@ -94,10 +94,31 @@ impl QueueOffloader {
         queue_id: QueueId,
         events: EventSink,
     ) -> Self {
+        Self::start(from, Destination::Fixed(to), wal, queue_id, events).await
+    }
+
+    /// One worker owns the eviction bound across destination changes. An
+    /// unconfigured destination holds files on disk until one is available.
+    pub async fn follow(
+        from: Arc<Layer>,
+        to: watch::Receiver<Option<Arc<Layer>>>,
+        wal: Option<Arc<dyn Backend>>,
+        queue_id: QueueId,
+        events: EventSink,
+    ) -> Self {
+        Self::start(from, Destination::Changing(to), wal, queue_id, events).await
+    }
+
+    async fn start(
+        from: Arc<Layer>,
+        to: Destination,
+        wal: Option<Arc<dyn Backend>>,
+        queue_id: QueueId,
+        events: EventSink,
+    ) -> Self {
         let shared = Arc::new(Shared::default());
         let worker = QueueOffloaderWorker {
             from,
-            to,
             wal,
             queue_id,
             events,
@@ -108,7 +129,7 @@ impl QueueOffloader {
         // looks first.
         let born_after = worker.newest_on_disk().await;
         let worker = tokio::spawn(async move {
-            Self::offload_worker(worker, worker_shared, born_after).await;
+            Self::offload_worker(worker, worker_shared, born_after, to).await;
         });
         Self { shared, worker }
     }
@@ -127,6 +148,7 @@ impl QueueOffloader {
         worker: QueueOffloaderWorker,
         shared: Arc<Shared>,
         born_after: Option<Option<UintN>>,
+        mut destination: Destination,
     ) {
         info!(
             "Starting offload worker for queue_id: {}",
@@ -174,15 +196,23 @@ impl QueueOffloader {
                 }
                 continue;
             };
+            let changing = matches!(destination, Destination::Changing(_));
             let tried = later.remove(&file_id).unwrap_or_default();
-            let fresh = born_after
-                .as_ref()
-                .is_some_and(|b| b.as_ref().is_none_or(|b| &file_id > b))
+            if changing && moved.includes(&file_id) {
+                continue;
+            }
+            let Some(to) = destination.for_file().await else {
+                return;
+            };
+            let fresh = !changing
+                && born_after
+                    .as_ref()
+                    .is_some_and(|b| b.as_ref().is_none_or(|b| &file_id > b))
                 && newest_tried.as_ref().is_none_or(|t| &file_id > t);
             if newest_tried.as_ref().is_none_or(|t| &file_id > t) {
                 newest_tried = Some(file_id.clone());
             }
-            match worker.move_file(&file_id, tried, fresh).await {
+            match worker.move_file(&file_id, tried, fresh, to, changing).await {
                 Outcome::Moved(put) => {
                     moved.mark(file_id);
                     if let Some(put) = put {
@@ -234,6 +264,10 @@ struct Held {
 }
 
 impl Moved {
+    fn includes(&self, file_id: &UintN) -> bool {
+        self.next.as_ref().is_some_and(|next| file_id < next) || self.above.contains(file_id)
+    }
+
     fn mark(&mut self, file_id: UintN) {
         if self.next.as_ref().is_none_or(|next| &file_id >= next) {
             self.above.insert(file_id);
@@ -376,6 +410,24 @@ struct Tried {
     first_put: Option<Instant>,
 }
 
+enum Destination {
+    Fixed(Arc<Layer>),
+    Changing(watch::Receiver<Option<Arc<Layer>>>),
+}
+
+impl Destination {
+    async fn for_file(&mut self) -> Option<Arc<Layer>> {
+        match self {
+            Self::Fixed(to) => Some(to.clone()),
+            Self::Changing(updates) => updates
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|current| current.clone()),
+        }
+    }
+}
+
 struct Uploaded {
     /// `None` when the file's own blocks do not parse; it is uploaded anyway.
     facts: Option<FileFacts>,
@@ -385,7 +437,6 @@ struct Uploaded {
 
 struct QueueOffloaderWorker {
     from: Arc<Layer>,
-    to: Arc<Layer>,
     wal: Option<Arc<dyn Backend>>,
     queue_id: QueueId,
     events: EventSink,
@@ -538,7 +589,14 @@ impl QueueOffloaderWorker {
         false
     }
 
-    async fn move_file(&self, file_id: &UintN, tried: Tried, fresh: bool) -> Outcome {
+    async fn move_file(
+        &self,
+        file_id: &UintN,
+        tried: Tried,
+        fresh: bool,
+        to: Arc<Layer>,
+        changing: bool,
+    ) -> Outcome {
         let Tried {
             mut attempt,
             mut first_put,
@@ -548,7 +606,7 @@ impl QueueOffloaderWorker {
         let mut look = !fresh || first_put.is_some();
         loop {
             let offloaded = if look {
-                self.is_file_offloaded(file_id).await
+                self.is_file_offloaded(&to, file_id, changing).await
             } else {
                 Ok(false)
             };
@@ -561,7 +619,7 @@ impl QueueOffloaderWorker {
                             Some(started) => self.local_facts(file_id).await.map(|file| {
                                 SystemEvent::FileLanded {
                                     file,
-                                    key: self.to.backend().key(&self.queue_id, file_id),
+                                    key: to.backend().key(&self.queue_id, file_id),
                                     took: started.elapsed(),
                                     landed_through: file_id.clone(),
                                 }
@@ -572,8 +630,10 @@ impl QueueOffloaderWorker {
                 }
                 Ok(false) => {
                     attempt = attempt.saturating_add(1);
-                    first_put.get_or_insert_with(Instant::now);
-                    match self.upload_file(file_id, attempt).await {
+                    match self
+                        .upload_file(&to, file_id, attempt, &mut first_put)
+                        .await
+                    {
                         Ok(uploaded) => {
                             info!(
                                 "Successfully uploaded file {:?} of {}",
@@ -609,6 +669,22 @@ impl QueueOffloaderWorker {
                             file_id, e
                         );
                     }
+                    if !changing || first_put.is_none() {
+                        return Outcome::Later(Tried { attempt, first_put });
+                    }
+                    tokio::time::sleep(RETRY_DELAY).await;
+                }
+                OffloadError::RemoteError(e) if changing && first_put.is_none() => {
+                    attempt = attempt.saturating_add(1);
+                    if attempt.is_power_of_two() {
+                        warn!(
+                            "Cannot check destination for file {:?} of {} ({} tries): {}",
+                            file_id,
+                            self.queue_id.short(),
+                            attempt,
+                            e
+                        );
+                    }
                     return Outcome::Later(Tried { attempt, first_put });
                 }
                 OffloadError::RemoteError(e) => {
@@ -628,7 +704,12 @@ impl QueueOffloaderWorker {
         }
     }
 
-    async fn is_file_offloaded(&self, file_id: &UintN) -> Result<bool, OffloadError> {
+    async fn is_file_offloaded(
+        &self,
+        to: &Layer,
+        file_id: &UintN,
+        changing: bool,
+    ) -> Result<bool, OffloadError> {
         let local_size = match self.from.backend().size(&self.queue_id, file_id).await {
             Ok(Some(size)) => size,
             Ok(None) => {
@@ -640,22 +721,77 @@ impl QueueOffloaderWorker {
             Err(e) => return Err(OffloadError::local(e)),
         };
 
-        match self.to.backend().size(&self.queue_id, file_id).await {
+        match to.backend().size(&self.queue_id, file_id).await {
+            Ok(Some(remote_size)) if changing => {
+                self.check_existing(to, file_id, local_size, remote_size)
+                    .await
+            }
             Ok(Some(remote_size)) => Ok(local_size == remote_size),
             Ok(None) => Ok(false),
             Err(e) => Err(OffloadError::RemoteError(format!(
                 "Error checking {}: {}",
-                self.to.backend().key(&self.queue_id, file_id),
+                to.backend().key(&self.queue_id, file_id),
                 e
             ))),
         }
     }
 
+    async fn check_existing(
+        &self,
+        to: &Layer,
+        file_id: &UintN,
+        local_size: u64,
+        remote_size: u64,
+    ) -> Result<bool, OffloadError> {
+        let queue = &self.queue_id;
+        let from = self.from.backend();
+        let remote = to.backend();
+        let collision = || {
+            OffloadError::RemoteError(format!(
+                "object {} already has different data",
+                remote.key(queue, file_id)
+            ))
+        };
+        if local_size != remote_size {
+            return Err(collision());
+        }
+        const CHUNK: u64 = 64 * 1024;
+        let mut offset = 0;
+        while offset < local_size {
+            let len = CHUNK.min(local_size - offset);
+            let expected = from
+                .get_range(queue, file_id, offset, len)
+                .await
+                .map_err(OffloadError::local)?
+                .filter(|data| data.len() as u64 == len)
+                .ok_or_else(|| {
+                    OffloadError::LocalReadError(format!(
+                        "incomplete read of file {file_id} at {offset}"
+                    ))
+                })?;
+            let actual = remote
+                .get_range(queue, file_id, offset, len)
+                .await
+                .map_err(|error| OffloadError::RemoteError(error.to_string()))?;
+            if actual.as_ref() != Some(&expected) {
+                return Err(collision());
+            }
+            offset += len;
+        }
+        Ok(true)
+    }
+
     /// Failures are reported on attempts 1, 2, 4, 8...: the worker retries
     /// every second for as long as the next layer is unreachable.
-    async fn upload_file(&self, file_id: &UintN, attempt: u32) -> Result<Uploaded, OffloadError> {
+    async fn upload_file(
+        &self,
+        to: &Layer,
+        file_id: &UintN,
+        attempt: u32,
+        first_put: &mut Option<Instant>,
+    ) -> Result<Uploaded, OffloadError> {
         let report = attempt.is_power_of_two();
-        let key = self.to.backend().key(&self.queue_id, file_id);
+        let key = to.backend().key(&self.queue_id, file_id);
 
         debug!("Uploading file {:?} to {}", file_id, key);
 
@@ -674,7 +810,8 @@ impl QueueOffloaderWorker {
         let len = body.len();
 
         let started = Instant::now();
-        if let Err(e) = self.to.backend().put(&self.queue_id, file_id, body).await {
+        first_put.get_or_insert(started);
+        if let Err(e) = to.backend().put(&self.queue_id, file_id, body).await {
             if report {
                 self.report_failure(file_id, e.failure(), &e);
             }

@@ -941,3 +941,107 @@ async fn a_retry_looks_whether_the_failed_put_landed() {
     assert_eq!(&ops[..2], ["put", "size"], "{ops:?}");
     assert_eq!(ops.iter().filter(|op| **op == "put").count(), 1, "{ops:?}");
 }
+
+#[tokio::test]
+async fn offload_resumes_on_enable_and_retries_the_current_file_on_its_original_destination() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let local = local_layer(&temp);
+    let queue = QueueIdResolver::new("inst").resolve("cam");
+    put(local.as_ref(), &queue, 1).await;
+    let (active, updates) = tokio::sync::watch::channel(None);
+    let first = Arc::new(Memory::default());
+    *first.refuse.lock().unwrap() = u32::MAX;
+    let second = Arc::new(Memory::default());
+    let recorded = Arc::new(Recorded::default());
+    let offloader = QueueOffloader::follow(
+        Arc::new(Layer::new(local.clone(), None, false)),
+        updates,
+        None,
+        queue.clone(),
+        recorded.clone(),
+    )
+    .await;
+
+    assert_eq!(offloader.get_latest_offloaded_id().await, None);
+    active.send_replace(Some(Arc::new(Layer::new(first.clone(), None, true))));
+    wait_for("the first destination to reject file 1", async || {
+        recorded.0.lock().unwrap().iter().any(
+            |e| matches!(e, SystemEvent::UploadFailed { file_id, .. } if file_id == &UintN::one()),
+        )
+    })
+    .await;
+    assert!(first.get(&queue, &UintN::one()).await.unwrap().is_none());
+    active.send_replace(Some(Arc::new(Layer::new(second.clone(), None, true))));
+    offloader.file_landed(UintN::one());
+    put(local.as_ref(), &queue, 2).await;
+    offloader.file_landed(UintN::from(2u64));
+    *first.refuse.lock().unwrap() = 0;
+
+    wait_for("both destinations to verify a file", async || {
+        offloader.get_latest_offloaded_id().await == Some(UintN::from(2u64))
+    })
+    .await;
+    assert!(first.get(&queue, &UintN::one()).await.unwrap().is_some());
+    assert!(
+        first
+            .get(&queue, &UintN::from(2u64))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(second.get(&queue, &UintN::one()).await.unwrap().is_none());
+    assert!(
+        second
+            .get(&queue, &UintN::from(2u64))
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn different_bytes_under_an_existing_key_do_not_advance_the_eviction_bound() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let local = local_layer(&temp);
+    let queue = QueueIdResolver::new("inst").resolve("cam");
+    put(local.as_ref(), &queue, 1).await;
+    put(local.as_ref(), &queue, 2).await;
+    let conflict = Bytes::from_static(b"store file X");
+    let remote = Arc::new(Memory::default());
+    remote
+        .files
+        .lock()
+        .unwrap()
+        .insert((queue.to_string(), UintN::one()), conflict.clone());
+    let (active, updates) =
+        tokio::sync::watch::channel(Some(Arc::new(Layer::new(remote.clone(), None, true))));
+    let offloader = QueueOffloader::follow(
+        Arc::new(Layer::new(local.clone(), None, false)),
+        updates,
+        None,
+        queue.clone(),
+        events::discard(),
+    )
+    .await;
+
+    moved(&remote, &queue, 2).await;
+    assert_eq!(
+        remote.get(&queue, &UintN::one()).await.unwrap(),
+        Some(conflict)
+    );
+    assert!(
+        offloader
+            .get_latest_offloaded_id()
+            .await
+            .is_none_or(|id| id < UintN::one())
+    );
+
+    let replacement = Arc::new(Memory::default());
+    active.send_replace(Some(Arc::new(Layer::new(replacement.clone(), None, true))));
+    moved(&replacement, &queue, 1).await;
+    wait_for(
+        "the bound after moving the conflicting file elsewhere",
+        async || offloader.get_latest_offloaded_id().await == Some(UintN::from(2u64)),
+    )
+    .await;
+}
