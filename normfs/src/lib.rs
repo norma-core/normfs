@@ -1045,9 +1045,10 @@ impl NormFS {
     }
 
     /// Switches the default local writer, preserving the cloud offload policy
-    /// and explicit queue rules. Writes wait while open default queues drain
-    /// and reopen. A storage error can leave a queue paused; a subsequent
-    /// update or ensure-for-write retries its handoff.
+    /// and explicit queue rules. Writes to queues using the default wait
+    /// while their writers drain and reopen. A storage error can leave a
+    /// queue paused. A subsequent update or ensure-for-write retries its
+    /// handoff.
     pub async fn set_local_persistence(&self, mode: LocalPersistence) -> Result<(), Error> {
         let _write = self.writes.enter()?;
         let _exclusive = self.persistence_gate.write().await;
@@ -1071,14 +1072,8 @@ impl NormFS {
         }
         let mut queues = Vec::new();
         for queue in self.mem.queue_ids() {
-            let uses_default = self
-                .queue_settings
-                .read()
-                .unwrap()
-                .uses_default(queue.as_str());
-            if queue == self.system_queue
-                || self.mem.is_closed(&queue)
-                || !uses_default
+            if self.mem.is_closed(&queue)
+                || !self.uses_default_persistence(&queue)
                 || !self.has_writer(&queue).await
             {
                 continue;
@@ -1097,6 +1092,26 @@ impl NormFS {
             self.finish_handoff(queue).await?;
         }
         Ok(())
+    }
+
+    fn uses_default_persistence(&self, queue: &QueueId) -> bool {
+        queue != &self.system_queue
+            && self
+                .queue_settings
+                .read()
+                .unwrap()
+                .uses_default(queue.as_str())
+    }
+
+    async fn lock_queue_persistence(
+        &self,
+        queue: &QueueId,
+    ) -> Option<tokio::sync::RwLockReadGuard<'_, ()>> {
+        if self.uses_default_persistence(queue) {
+            Some(self.persistence_gate.read().await)
+        } else {
+            None
+        }
     }
 
     async fn drain_handoff(&self, queue: &QueueId) -> Result<(), Error> {
@@ -1256,7 +1271,7 @@ impl NormFS {
     }
 
     pub async fn ensure_queue_exists_for_read(&self, queue: &QueueId) -> Result<(), Error> {
-        let _persistence = self.persistence_gate.read().await;
+        let _persistence = self.lock_queue_persistence(queue).await;
         refuse_bad_name(queue)?;
         let queue_lock = self.queue_init_lock(queue);
         let _guard = queue_lock.lock().await;
@@ -1280,7 +1295,7 @@ impl NormFS {
     pub async fn ensure_queue_exists_for_write(&self, queue: &QueueId) -> Result<(), Error> {
         refuse_bad_name(queue)?;
         let _write = self.writes.enter()?;
-        let _persistence = self.persistence_gate.read().await;
+        let _persistence = self.lock_queue_persistence(queue).await;
         let queue_lock = self.queue_init_lock(queue);
         let _guard = queue_lock.lock().await;
 
@@ -1371,18 +1386,27 @@ impl NormFS {
 
     /// Get the latest file ID across all sources (WAL, Store, S3).
     /// Returns the maximum file ID found, or None if no files exist in any source.
-    async fn get_latest_file(&self, queue: &QueueId) -> Option<UintN> {
+    async fn get_latest_file(&self, queue: &QueueId) -> Result<Option<UintN>, Error> {
         let wal = &self.wal;
         let store = &self.store;
 
-        let (wal_file_id, store_file_id) = if self.handoff_pending(queue) {
-            // The writer just queued its last WAL for migration. Look in
-            // the store second because migration publishes before unlinking.
-            let wal_id = wal.find_last_file_id(queue).await;
-            (wal_id, store.find_last_file_id(queue).await)
-        } else {
-            tokio::join!(wal.find_last_file_id(queue), store.find_last_file_id(queue))
-        };
+        if self.handoff_pending(queue) {
+            // Migration publishes to the store before unlinking the WAL.
+            let wal_id = match wal.find_last_file_id(queue).await {
+                Ok(id) => Some(id),
+                Err(WalError::PathError(normfs_fs::PathError::NoFilesFound)) => None,
+                Err(error) => return Err(error.into()),
+            };
+            let store_id = store
+                .local()
+                .last_file_id(queue)
+                .await
+                .map_err(StoreError::from)?;
+            return Ok(wal_id.max(store_id));
+        }
+
+        let (wal_file_id, store_file_id) =
+            tokio::join!(wal.find_last_file_id(queue), store.find_last_file_id(queue));
 
         // Log results from each source individually
         match &wal_file_id {
@@ -1435,7 +1459,7 @@ impl NormFS {
             max_file_id
         );
 
-        max_file_id
+        Ok(max_file_id)
     }
 
     /// Get the last entry ID in a specific file across WAL and Store only (S3 is too slow).
@@ -1705,7 +1729,7 @@ impl NormFS {
         log::info!(target: "normfs", "Continuing queue: '{}'", queue.short());
 
         // Get the latest file ID across all sources
-        let latest_file_id = match self.get_latest_file(queue).await {
+        let latest_file_id = match self.get_latest_file(queue).await? {
             Some(id) => {
                 log::info!(target: "normfs",
                     "Queue '{}' - Found latest file ID: {:?}",
@@ -2349,7 +2373,7 @@ impl NormFS {
         self.refuse_reserved(queue)?;
         let _timer = read_wait::WriteTimer::start(queue, 1);
         let _write = self.writes.enter()?;
-        let _persistence = self.persistence_gate.read().await;
+        let _persistence = self.lock_queue_persistence(queue).await;
         if self.mem.is_closed(queue) {
             return Err(Error::QueueClosed);
         }
@@ -2413,10 +2437,15 @@ impl NormFS {
     ) -> Result<UintN, Error> {
         self.refuse_reserved(queue)?;
         let _write = self.writes.enter()?;
-        let _persistence = self
-            .persistence_gate
-            .try_read()
-            .map_err(|_| Error::WouldBlock)?;
+        let _persistence = if self.uses_default_persistence(queue) {
+            Some(
+                self.persistence_gate
+                    .try_read()
+                    .map_err(|_| Error::WouldBlock)?,
+            )
+        } else {
+            None
+        };
         if self.mem.is_closed(queue) {
             return Err(Error::QueueClosed);
         }
@@ -2463,7 +2492,7 @@ impl NormFS {
         self.refuse_reserved(queue)?;
         let _timer = read_wait::WriteTimer::start(queue, data.len() as u64);
         let _write = self.writes.enter()?;
-        let _persistence = self.persistence_gate.read().await;
+        let _persistence = self.lock_queue_persistence(queue).await;
         if data.is_empty() {
             return Ok(Vec::new());
         }
@@ -2512,7 +2541,7 @@ impl NormFS {
     /// nothing to do -- records reach the file within `write_interval` --
     /// and a memory queue has nowhere to land.
     pub async fn flush_queue(&self, queue: &QueueId) -> Result<(), Error> {
-        let _persistence = self.persistence_gate.read().await;
+        let _persistence = self.lock_queue_persistence(queue).await;
         match self.persist_for(queue).drainer() {
             Drainer::Page => Ok(self.store.flush_page_writer(queue).await?),
             Drainer::Wal | Drainer::None => Ok(()),
@@ -2601,7 +2630,7 @@ impl NormFS {
         refuse_bad_name(queue)?;
         self.refuse_reserved(queue)?;
         let _write = self.writes.enter()?;
-        let _persistence = self.persistence_gate.read().await;
+        let _persistence = self.lock_queue_persistence(queue).await;
         let queue_lock = self.queue_init_lock(queue);
         let _guard = queue_lock.lock().await;
         self.close_locked(queue).await
@@ -2637,7 +2666,12 @@ impl NormFS {
         self.unfinished_starts.lock().unwrap().remove(queue);
 
         let drainer = self.persist_for(queue).drainer();
-        self.close_writer(queue, drainer).await?;
+        let handoff = self.handoffs.lock().unwrap().get(queue).copied();
+        if matches!(handoff, Some(Handoff::Draining)) {
+            self.drain_handoff(queue).await?;
+        } else {
+            self.close_writer(queue, drainer).await?;
+        }
 
         // The marker certifies everything accepted is on disk. Records a
         // failed flush stranded stay in the WAL file for recovery, and a
@@ -2689,6 +2723,20 @@ impl NormFS {
         // The store closes the queues it has now; a write after this point
         // could start one it never flushes.
         self.writes.close().await;
+        let _exclusive = self.persistence_gate.write().await;
+
+        // A failed WAL handoff has already removed its writer from WalStore.
+        let draining: Vec<_> = self
+            .handoffs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, handoff)| matches!(handoff, Handoff::Draining))
+            .map(|(queue, _)| queue.clone())
+            .collect();
+        for queue in draining {
+            self.drain_handoff(&queue).await?;
+        }
 
         // Store first: page writers land their tails, and the migration
         // workers must outlive the WAL writers' last rotation.
