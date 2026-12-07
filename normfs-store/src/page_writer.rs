@@ -284,26 +284,38 @@ impl Task {
         let mut delay = self.settings.retry_delay;
         let mut attempt: u32 = 0;
         let mut tried = self.file_id.clone();
+        let mut destination: Option<Arc<dyn SealedFileSink>> = None;
         loop {
-            let e = match self.sink.file_id(&self.queue, &self.file_id).await {
-                Ok(file_id) => {
-                    tried = file_id.clone();
-                    let built = match self.build(runs, &file_id).await {
-                        Ok(built) => built,
-                        Err(e) => {
-                            log::error!(target: "normfs-store",
-                                "cannot build store file {} for queue {} (entries {}..={}): {e}; \
-                                 these records reach no file",
-                                file_id, self.queue.short(), runs.first_entry_id, runs.last_entry_id);
-                            return None;
+            let selected = match &destination {
+                Some(sink) => Ok(sink.clone()),
+                None => self
+                    .sink
+                    .pin_for_file()
+                    .map(|pinned| pinned.unwrap_or_else(|| self.sink.clone())),
+            };
+            let e = match selected {
+                Ok(sink) => match sink.file_id(&self.queue, &self.file_id).await {
+                    Ok(file_id) => {
+                        tried = file_id.clone();
+                        let built = match self.build(runs, &file_id).await {
+                            Ok(built) => built,
+                            Err(e) => {
+                                log::error!(target: "normfs-store",
+                                    "cannot build store file {} for queue {} (entries {}..={}): {e}; \
+                                     these records reach no file",
+                                    file_id, self.queue.short(), runs.first_entry_id, runs.last_entry_id);
+                                return None;
+                            }
+                        };
+                        destination.get_or_insert_with(|| sink.clone());
+                        // On failure the slot goes back while this waits.
+                        match sink.land(&self.queue, &file_id, &built.sealed).await {
+                            Ok(()) => return Some(built),
+                            Err(e) => e,
                         }
-                    };
-                    // On failure the slot goes back while this waits.
-                    match self.sink.land(&self.queue, &file_id, &built.sealed).await {
-                        Ok(()) => return Some(built),
-                        Err(e) => e,
                     }
-                }
+                    Err(e) => e,
+                },
                 Err(e) => e,
             };
             attempt = attempt.saturating_add(1);

@@ -19,6 +19,12 @@ use crate::store_file::{self, SealedFile};
 /// implementation returns only after its own fsync or upload verification,
 /// never on a queued write.
 pub trait SealedFileSink: Send + Sync {
+    /// Snapshot a changing destination before choosing the file ID, and keep it
+    /// through retries: a failed reply can follow an already committed upload.
+    fn pin_for_file(&self) -> io::Result<Option<Arc<dyn SealedFileSink>>> {
+        Ok(None)
+    }
+
     fn land<'a>(
         &'a self,
         queue: &'a QueueId,
