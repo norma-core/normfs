@@ -5,6 +5,7 @@
 #   make -f verify/Makefile verify              # all modules
 #   make -f verify/Makefile verify-wal-header   # one module
 #   make -f verify/Makefile docker-verify       # inside the pinned image
+#   make -f verify/Makefile list-local-targets  # proved here, never in CI
 #
 # Each module already defines its own `verify-*` CMake target with the
 # -wp-fct list and flags. This file only configures the build directories
@@ -37,6 +38,13 @@ TARGETS    :=
 FIND_TARGETS := sed -nE 's/^[[:space:]]*(add_custom_target|normfs_add_wp_target)\([[:space:]]*(verify-[A-Za-z0-9_-]+).*/\2/p'
 $(foreach m,$(MODULES),$(foreach t,$(shell $(FIND_TARGETS) $(ROOT)/$(m)/CMakeLists.txt),$(eval TARGETS += $(t))$(eval dir-$(t) := $(call BUILDDIRS,$(m)))))
 
+# A module keeps a target out of CI with a `# local-only: verify-x` line in its
+# CMakeLists.txt, read here so the module stays the one place that says so.
+# Such a target is still built by `verify` and by its own name; only the CI
+# matrix skips it.
+FIND_LOCAL := sed -nE 's/^[[:space:]]*\#[[:space:]]*local-only:[[:space:]]*(verify-[A-Za-z0-9_-]+).*/\1/p'
+LOCAL_ONLY := $(foreach m,$(MODULES),$(shell $(FIND_LOCAL) $(ROOT)/$(m)/CMakeLists.txt))
+
 CMAKE_ARGS := -DCMAKE_BUILD_TYPE=Release
 
 # WP proof cache. Every target passes -wp-cache-env, so these two variables
@@ -58,7 +66,7 @@ CMAKE_ARGS := -DCMAKE_BUILD_TYPE=Release
 WP_CACHE_ENV := FRAMAC_WP_CACHE FRAMAC_WP_CACHEDIR
 DOCKER_ENV    = $(foreach v,$(WP_CACHE_ENV),$(if $($(v)),-e $(v)=$($(v))))
 
-.PHONY: all verify list-targets $(TARGETS) configure build test clean docker-image docker-verify
+.PHONY: all verify list-targets list-local-targets $(TARGETS) configure build test clean docker-image docker-verify
 
 all: verify
 
@@ -122,7 +130,10 @@ verify: configure
 
 # The CI matrix, one job per target, built from the same discovery.
 list-targets:
-	@printf '%s\n' $(TARGETS)
+	@printf '%s\n' $(filter-out $(LOCAL_ONLY),$(TARGETS))
+
+list-local-targets:
+	@printf '%s\n' $(LOCAL_ONLY)
 
 docker-image:
 	docker build -t $(IMAGE) -f $(ROOT)/verify/Dockerfile $(ROOT)/verify

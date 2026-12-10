@@ -15,10 +15,36 @@ use normfs::proto::{
     read_response, write_response, ClientRequest, Encoding, Offset, Request, Response,
     ServerResponse,
 };
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const RUN: Duration = Duration::from_secs(30);
+
+/// Counts what each case asks of the heap, which a timing alone does not show.
+struct Counting;
+
+static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+static ALLOCATED: AtomicU64 = AtomicU64::new(0);
+
+// SAFETY: every call is passed to the system allocator unchanged.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        ALLOCATED.fetch_add(layout.size() as u64, Ordering::Relaxed);
+        // SAFETY: the caller's contract is the system allocator's.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: ptr came from System.alloc above with this layout.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static HEAP: Counting = Counting;
 
 /// Iterations between looks at the clock, so reading it is not what is measured.
 const BATCH: u64 = 1024;
@@ -49,6 +75,8 @@ fn run(only: Option<&str>, name: &str, bytes: usize, mut op: impl FnMut()) {
     if only.is_some_and(|only| only != name) {
         return;
     }
+    let heap = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+    let (allocations, allocated) = (heap(&ALLOCATIONS), heap(&ALLOCATED));
     let start = Instant::now();
     let mut iterations = 0u64;
     while start.elapsed() < RUN {
@@ -58,10 +86,13 @@ fn run(only: Option<&str>, name: &str, bytes: usize, mut op: impl FnMut()) {
         iterations += BATCH;
     }
     let elapsed = start.elapsed().as_secs_f64();
+    let per_op = |total: u64| total as f64 / iterations as f64;
     println!(
-        "{name:<28} {bytes:>5} B {:>9.1} ns/op {:>12.0} ops/s  ({iterations} in {elapsed:.1} s)",
+        "{name:<28} {bytes:>5} B {:>9.1} ns/op {:>12.0} ops/s {:>6.2} allocs/op {:>8.1} heap B/op  ({iterations} in {elapsed:.1} s)",
         elapsed * 1e9 / iterations as f64,
         iterations as f64 / elapsed,
+        per_op(heap(&ALLOCATIONS) - allocations),
+        per_op(heap(&ALLOCATED) - allocated),
     );
 }
 

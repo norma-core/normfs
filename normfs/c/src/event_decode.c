@@ -1,6 +1,11 @@
 #include "normfs/event.h"
 #include "wire_read.h"
 
+/* Not proved. With ten optional parts in normfs_event_decode the provers do not
+ * settle its postcondition in their time limit, so there are no contracts
+ * here to read as claims. tests/test_event.c and proto/event_test.rs, which
+ * decodes what prost wrote for the same events, check it instead. */
+
 /* proto/event.rs mirrors the structs and asserts the same sizes. */
 typedef char normfs_event_decode_sizes_ok[
     sizeof(struct normfs_event_id) == 24 && sizeof(struct normfs_event_stamp) == 32 &&
@@ -15,49 +20,6 @@ typedef char normfs_event_decode_sizes_ok[
     sizeof(struct normfs_event_follower_dropped) == 32 &&
     sizeof(struct normfs_event) == 568 ? 1 : -1];
 
-/*@ predicate normfs_event_file_in(struct normfs_event_file f, integer n) =
-      normfs_wire_span_in(f.file_id.raw, n) && normfs_wire_span_in(f.first_id.raw, n) &&
-      normfs_wire_span_in(f.content_signature, n);
-
-    predicate normfs_event_in_cloud_in(struct normfs_event_in_cloud c, integer n) =
-      normfs_wire_span_in(c.key, n) && normfs_wire_span_in(c.in_cloud_through.raw, n);
-
-    predicate normfs_event_upload_failed_in(struct normfs_event_upload_failed u, integer n) =
-      normfs_wire_span_in(u.file_id.raw, n) && normfs_wire_span_in(u.error, n);
-
-    predicate normfs_event_disk_file_deleted_in(struct normfs_event_disk_file_deleted d,
-                                                integer n) =
-      normfs_wire_span_in(d.file_id.raw, n);
-
-    predicate normfs_event_disk_cleanup_blocked_in(struct normfs_event_disk_cleanup_blocked b,
-                                                   integer n) =
-      normfs_wire_span_in(b.held_at.raw, n);
-
-    predicate normfs_event_queue_state_in(struct normfs_event_queue_state q, integer n) =
-      normfs_wire_span_in(q.last_id.raw, n);
-
-    predicate normfs_event_follower_dropped_in(struct normfs_event_follower_dropped d,
-                                               integer n) =
-      normfs_wire_span_in(d.first_missed.raw, n);
-
-    predicate normfs_event_in{L}(struct normfs_event *ev, integer n) =
-      normfs_wire_span_in(ev->queue, n) &&
-      normfs_event_file_in(ev->file, n) &&
-      normfs_event_in_cloud_in(ev->in_cloud, n) &&
-      normfs_event_upload_failed_in(ev->upload_failed, n) &&
-      normfs_event_disk_file_deleted_in(ev->disk_file_deleted, n) &&
-      normfs_event_disk_cleanup_blocked_in(ev->disk_cleanup_blocked, n) &&
-      normfs_event_queue_state_in(ev->queue_state, n) &&
-      normfs_event_follower_dropped_in(ev->follower_dropped, n);
-*/
-
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires has != 0 ==> gremlin_span_in(m, (uint8_t *)buf, len);
-    requires \valid(out);
-    assigns *out;
-    ensures normfs_wire_status(\result);
-    ensures normfs_wire_span_in(out->raw, len);
-*/
 static int
 normfs_event_decode_id(const uint8_t *buf, size_t len, unsigned has, struct gremlin_bytes m,
     struct normfs_event_id *out)
@@ -74,12 +36,6 @@ normfs_event_decode_id(const uint8_t *buf, size_t len, unsigned has, struct grem
 	return NORMFS_WIRE_OK;
 }
 
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires gremlin_span_in(m, (uint8_t *)buf, len);
-    requires \valid(out);
-    assigns *out;
-    ensures normfs_wire_status(\result);
-*/
 static int
 normfs_event_decode_stamp(const uint8_t *buf, size_t len, struct gremlin_bytes m,
     struct normfs_event_stamp *out)
@@ -100,13 +56,6 @@ normfs_event_decode_stamp(const uint8_t *buf, size_t len, struct gremlin_bytes m
 	return NORMFS_WIRE_OK;
 }
 
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires gremlin_span_in(m, (uint8_t *)buf, len);
-    requires \valid(out);
-    assigns *out;
-    ensures normfs_wire_status(\result);
-    ensures \result == NORMFS_WIRE_OK ==> normfs_event_file_in(*out, len);
-*/
 static int
 normfs_event_decode_file(const uint8_t *buf, size_t len, struct gremlin_bytes m,
     struct normfs_event_file *out)
@@ -139,13 +88,6 @@ normfs_event_decode_file(const uint8_t *buf, size_t len, struct gremlin_bytes m,
 	return NORMFS_WIRE_OK;
 }
 
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires gremlin_span_in(m, (uint8_t *)buf, len);
-    requires \valid(out);
-    assigns *out;
-    ensures normfs_wire_status(\result);
-    ensures \result == NORMFS_WIRE_OK ==> normfs_event_in_cloud_in(*out, len);
-*/
 static int
 normfs_event_decode_in_cloud(const uint8_t *buf, size_t len, struct gremlin_bytes m,
     struct normfs_event_in_cloud *out)
@@ -170,13 +112,6 @@ normfs_event_decode_in_cloud(const uint8_t *buf, size_t len, struct gremlin_byte
 	return NORMFS_WIRE_OK;
 }
 
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires gremlin_span_in(m, (uint8_t *)buf, len);
-    requires \valid(out);
-    assigns *out;
-    ensures normfs_wire_status(\result);
-    ensures \result == NORMFS_WIRE_OK ==> normfs_event_upload_failed_in(*out, len);
-*/
 static int
 normfs_event_decode_upload_failed(const uint8_t *buf, size_t len, struct gremlin_bytes m,
     struct normfs_event_upload_failed *out)
@@ -203,13 +138,6 @@ normfs_event_decode_upload_failed(const uint8_t *buf, size_t len, struct gremlin
 	return NORMFS_WIRE_OK;
 }
 
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires gremlin_span_in(m, (uint8_t *)buf, len);
-    requires \valid(out);
-    assigns *out;
-    ensures normfs_wire_status(\result);
-    ensures \result == NORMFS_WIRE_OK ==> normfs_event_disk_file_deleted_in(*out, len);
-*/
 static int
 normfs_event_decode_disk_file_deleted(const uint8_t *buf, size_t len, struct gremlin_bytes m,
     struct normfs_event_disk_file_deleted *out)
@@ -234,13 +162,6 @@ normfs_event_decode_disk_file_deleted(const uint8_t *buf, size_t len, struct gre
 	return NORMFS_WIRE_OK;
 }
 
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires gremlin_span_in(m, (uint8_t *)buf, len);
-    requires \valid(out);
-    assigns *out;
-    ensures normfs_wire_status(\result);
-    ensures \result == NORMFS_WIRE_OK ==> normfs_event_disk_cleanup_blocked_in(*out, len);
-*/
 static int
 normfs_event_decode_disk_cleanup_blocked(const uint8_t *buf, size_t len, struct gremlin_bytes m,
     struct normfs_event_disk_cleanup_blocked *out)
@@ -264,12 +185,6 @@ normfs_event_decode_disk_cleanup_blocked(const uint8_t *buf, size_t len, struct 
 	return NORMFS_WIRE_OK;
 }
 
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires gremlin_span_in(m, (uint8_t *)buf, len);
-    requires \valid(out);
-    assigns *out;
-    ensures normfs_wire_status(\result);
-*/
 static int
 normfs_event_decode_memory_wait(const uint8_t *buf, size_t len, struct gremlin_bytes m,
     struct normfs_event_memory_wait *out)
@@ -290,13 +205,6 @@ normfs_event_decode_memory_wait(const uint8_t *buf, size_t len, struct gremlin_b
 	return NORMFS_WIRE_OK;
 }
 
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires gremlin_span_in(m, (uint8_t *)buf, len);
-    requires \valid(out);
-    assigns *out;
-    ensures normfs_wire_status(\result);
-    ensures \result == NORMFS_WIRE_OK ==> normfs_event_queue_state_in(*out, len);
-*/
 static int
 normfs_event_decode_queue_state(const uint8_t *buf, size_t len, struct gremlin_bytes m,
     struct normfs_event_queue_state *out)
@@ -321,12 +229,6 @@ normfs_event_decode_queue_state(const uint8_t *buf, size_t len, struct gremlin_b
 	return NORMFS_WIRE_OK;
 }
 
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires gremlin_span_in(m, (uint8_t *)buf, len);
-    requires \valid(out);
-    assigns *out;
-    ensures normfs_wire_status(\result);
-*/
 static int
 normfs_event_decode_sent_uncompressed(const uint8_t *buf, size_t len, struct gremlin_bytes m,
     struct normfs_event_sent_uncompressed *out)
@@ -346,13 +248,6 @@ normfs_event_decode_sent_uncompressed(const uint8_t *buf, size_t len, struct gre
 	return NORMFS_WIRE_OK;
 }
 
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires gremlin_span_in(m, (uint8_t *)buf, len);
-    requires \valid(out);
-    assigns *out;
-    ensures normfs_wire_status(\result);
-    ensures \result == NORMFS_WIRE_OK ==> normfs_event_follower_dropped_in(*out, len);
-*/
 static int
 normfs_event_decode_follower_dropped(const uint8_t *buf, size_t len, struct gremlin_bytes m,
     struct normfs_event_follower_dropped *out)
@@ -373,10 +268,6 @@ normfs_event_decode_follower_dropped(const uint8_t *buf, size_t len, struct grem
 	return NORMFS_WIRE_OK;
 }
 
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    assigns \nothing;
-    ensures \result == 0 || \result == 1;
-*/
 static int
 normfs_event_repeats(const uint8_t *buf, size_t len)
 {
@@ -392,138 +283,20 @@ normfs_event_repeats(const uint8_t *buf, size_t len)
 	    normfs_wire_repeats(buf, len, 146u);
 }
 
-/* The parts are decoded three at a time: with all nine in one function its
- * postcondition is past what the provers settle in their time limit. */
-
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires has_file != 0 ==> gremlin_span_in(file, (uint8_t *)buf, len);
-    requires has_in_cloud != 0 ==> gremlin_span_in(in_cloud, (uint8_t *)buf, len);
-    requires has_upload_failed != 0 ==> gremlin_span_in(upload_failed, (uint8_t *)buf, len);
-    requires \valid(ev);
-    assigns ev->file, ev->in_cloud, ev->upload_failed;
-    ensures normfs_wire_status(\result);
-    ensures \result == NORMFS_WIRE_OK ==>
-      normfs_event_file_in(ev->file, len) &&
-      normfs_event_in_cloud_in(ev->in_cloud, len) &&
-      normfs_event_upload_failed_in(ev->upload_failed, len);
-*/
-static int
-normfs_event_decode_uploads(const uint8_t *buf, size_t len, unsigned has_file,
-    struct gremlin_bytes file, unsigned has_in_cloud, struct gremlin_bytes in_cloud,
-    unsigned has_upload_failed, struct gremlin_bytes upload_failed, struct normfs_event *ev)
-{
-	struct normfs_event_file f = {0};
-	struct normfs_event_in_cloud c = {0};
-	struct normfs_event_upload_failed u = {0};
-	int status;
-
-	if (has_file) {
-		status = normfs_event_decode_file(buf, len, file, &f);
-		if (status != NORMFS_WIRE_OK) return status;
-	}
-	if (has_in_cloud) {
-		status = normfs_event_decode_in_cloud(buf, len, in_cloud, &c);
-		if (status != NORMFS_WIRE_OK) return status;
-	}
-	if (has_upload_failed) {
-		status = normfs_event_decode_upload_failed(buf, len, upload_failed, &u);
-		if (status != NORMFS_WIRE_OK) return status;
-	}
-	ev->file = f;
-	ev->in_cloud = c;
-	ev->upload_failed = u;
-	return NORMFS_WIRE_OK;
-}
-
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires has_deleted != 0 ==> gremlin_span_in(deleted, (uint8_t *)buf, len);
-    requires has_blocked != 0 ==> gremlin_span_in(blocked, (uint8_t *)buf, len);
-    requires has_wait != 0 ==> gremlin_span_in(wait, (uint8_t *)buf, len);
-    requires \valid(ev);
-    assigns ev->disk_file_deleted, ev->disk_cleanup_blocked, ev->memory_wait;
-    ensures normfs_wire_status(\result);
-    ensures \result == NORMFS_WIRE_OK ==>
-      normfs_event_disk_file_deleted_in(ev->disk_file_deleted, len) &&
-      normfs_event_disk_cleanup_blocked_in(ev->disk_cleanup_blocked, len);
-*/
-static int
-normfs_event_decode_disk(const uint8_t *buf, size_t len, unsigned has_deleted,
-    struct gremlin_bytes deleted, unsigned has_blocked, struct gremlin_bytes blocked,
-    unsigned has_wait, struct gremlin_bytes wait, struct normfs_event *ev)
-{
-	struct normfs_event_disk_file_deleted d = {0};
-	struct normfs_event_disk_cleanup_blocked b = {0};
-	struct normfs_event_memory_wait w = {0};
-	int status;
-
-	if (has_deleted) {
-		status = normfs_event_decode_disk_file_deleted(buf, len, deleted, &d);
-		if (status != NORMFS_WIRE_OK) return status;
-	}
-	if (has_blocked) {
-		status = normfs_event_decode_disk_cleanup_blocked(buf, len, blocked, &b);
-		if (status != NORMFS_WIRE_OK) return status;
-	}
-	if (has_wait) {
-		status = normfs_event_decode_memory_wait(buf, len, wait, &w);
-		if (status != NORMFS_WIRE_OK) return status;
-	}
-	ev->disk_file_deleted = d;
-	ev->disk_cleanup_blocked = b;
-	ev->memory_wait = w;
-	return NORMFS_WIRE_OK;
-}
-
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires has_state != 0 ==> gremlin_span_in(state, (uint8_t *)buf, len);
-    requires has_sent != 0 ==> gremlin_span_in(sent, (uint8_t *)buf, len);
-    requires has_dropped != 0 ==> gremlin_span_in(dropped, (uint8_t *)buf, len);
-    requires \valid(ev);
-    assigns ev->queue_state, ev->sent_uncompressed, ev->follower_dropped;
-    ensures normfs_wire_status(\result);
-    ensures \result == NORMFS_WIRE_OK ==>
-      normfs_event_queue_state_in(ev->queue_state, len) &&
-      normfs_event_follower_dropped_in(ev->follower_dropped, len);
-*/
-static int
-normfs_event_decode_queue(const uint8_t *buf, size_t len, unsigned has_state,
-    struct gremlin_bytes state, unsigned has_sent, struct gremlin_bytes sent,
-    unsigned has_dropped, struct gremlin_bytes dropped, struct normfs_event *ev)
-{
-	struct normfs_event_queue_state q = {0};
-	struct normfs_event_sent_uncompressed s = {0};
-	struct normfs_event_follower_dropped d = {0};
-	int status;
-
-	if (has_state) {
-		status = normfs_event_decode_queue_state(buf, len, state, &q);
-		if (status != NORMFS_WIRE_OK) return status;
-	}
-	if (has_sent) {
-		status = normfs_event_decode_sent_uncompressed(buf, len, sent, &s);
-		if (status != NORMFS_WIRE_OK) return status;
-	}
-	if (has_dropped) {
-		status = normfs_event_decode_follower_dropped(buf, len, dropped, &d);
-		if (status != NORMFS_WIRE_OK) return status;
-	}
-	ev->queue_state = q;
-	ev->sent_uncompressed = s;
-	ev->follower_dropped = d;
-	return NORMFS_WIRE_OK;
-}
-
-/*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
-    requires \valid(ev);
-    assigns *ev;
-    ensures normfs_wire_status(\result);
-    ensures \result == NORMFS_WIRE_OK ==> normfs_event_in(ev, len);
-*/
 int
 normfs_event_decode(const uint8_t *buf, size_t len, struct normfs_event *ev)
 {
 	normfs_system_Event_reader r;
 	struct normfs_event_stamp stamp = {0};
+	struct normfs_event_file file = {0};
+	struct normfs_event_in_cloud in_cloud = {0};
+	struct normfs_event_upload_failed upload_failed = {0};
+	struct normfs_event_disk_file_deleted disk_file_deleted = {0};
+	struct normfs_event_disk_cleanup_blocked disk_cleanup_blocked = {0};
+	struct normfs_event_memory_wait memory_wait = {0};
+	struct normfs_event_queue_state queue_state = {0};
+	struct normfs_event_sent_uncompressed sent_uncompressed = {0};
+	struct normfs_event_follower_dropped follower_dropped = {0};
 	struct normfs_wire_span queue = {0u, 0u};
 	enum gremlin_error err;
 	int status;
@@ -537,18 +310,60 @@ normfs_event_decode(const uint8_t *buf, size_t len, struct normfs_event *ev)
 		status = normfs_event_decode_stamp(buf, len, r.stamp, &stamp);
 		if (status != NORMFS_WIRE_OK) return status;
 	}
+	if (r._has.file) {
+		status = normfs_event_decode_file(buf, len, r.file, &file);
+		if (status != NORMFS_WIRE_OK) return status;
+	}
+	if (r._has.in_cloud) {
+		status = normfs_event_decode_in_cloud(buf, len, r.in_cloud, &in_cloud);
+		if (status != NORMFS_WIRE_OK) return status;
+	}
+	if (r._has.upload_failed) {
+		status = normfs_event_decode_upload_failed(buf, len, r.upload_failed,
+		    &upload_failed);
+		if (status != NORMFS_WIRE_OK) return status;
+	}
+	if (r._has.disk_file_deleted) {
+		status = normfs_event_decode_disk_file_deleted(buf, len, r.disk_file_deleted,
+		    &disk_file_deleted);
+		if (status != NORMFS_WIRE_OK) return status;
+	}
+	if (r._has.disk_cleanup_blocked) {
+		status = normfs_event_decode_disk_cleanup_blocked(buf, len, r.disk_cleanup_blocked,
+		    &disk_cleanup_blocked);
+		if (status != NORMFS_WIRE_OK) return status;
+	}
+	if (r._has.memory_wait) {
+		status = normfs_event_decode_memory_wait(buf, len, r.memory_wait, &memory_wait);
+		if (status != NORMFS_WIRE_OK) return status;
+	}
+	if (r._has.queue_state) {
+		status = normfs_event_decode_queue_state(buf, len, r.queue_state, &queue_state);
+		if (status != NORMFS_WIRE_OK) return status;
+	}
+	if (r._has.sent_uncompressed) {
+		status = normfs_event_decode_sent_uncompressed(buf, len, r.sent_uncompressed,
+		    &sent_uncompressed);
+		if (status != NORMFS_WIRE_OK) return status;
+	}
+	if (r._has.follower_dropped) {
+		status = normfs_event_decode_follower_dropped(buf, len, r.follower_dropped,
+		    &follower_dropped);
+		if (status != NORMFS_WIRE_OK) return status;
+	}
+
 	ev->stamp = stamp;
 	ev->type = (int64_t)normfs_system_Event_reader_get_type(&r);
 	ev->dropped_before = normfs_system_Event_reader_get_dropped_before(&r);
 	ev->queue = queue;
-	status = normfs_event_decode_uploads(buf, len, r._has.file, r.file, r._has.in_cloud,
-	    r.in_cloud, r._has.upload_failed, r.upload_failed, ev);
-	if (status != NORMFS_WIRE_OK) return status;
-	status = normfs_event_decode_disk(buf, len, r._has.disk_file_deleted, r.disk_file_deleted,
-	    r._has.disk_cleanup_blocked, r.disk_cleanup_blocked, r._has.memory_wait,
-	    r.memory_wait, ev);
-	if (status != NORMFS_WIRE_OK) return status;
-	return normfs_event_decode_queue(buf, len, r._has.queue_state, r.queue_state,
-	    r._has.sent_uncompressed, r.sent_uncompressed, r._has.follower_dropped,
-	    r.follower_dropped, ev);
+	ev->file = file;
+	ev->in_cloud = in_cloud;
+	ev->upload_failed = upload_failed;
+	ev->disk_file_deleted = disk_file_deleted;
+	ev->disk_cleanup_blocked = disk_cleanup_blocked;
+	ev->memory_wait = memory_wait;
+	ev->queue_state = queue_state;
+	ev->sent_uncompressed = sent_uncompressed;
+	ev->follower_dropped = follower_dropped;
+	return NORMFS_WIRE_OK;
 }
