@@ -17,9 +17,9 @@ quick-xml = { version = "0.42.0", features = ["serialize"] }
 serde = { version = "1.0.229", features = ["derive"] }
 url = "2.5.9"
 urlencoding = "2.1.3"
-uintn = { version = "0.5.0", path = "../uintn-rs" }
-normfs-types = { version = "0.5.0", path = "../normfs-types" }
-normfs-store = { version = "0.5.0", path = "../normfs-store" }
+uintn = { version = "0.5.1", path = "../uintn-rs" }
+normfs-types = { version = "0.5.1", path = "../normfs-types" }
+normfs-store = { version = "0.5.1", path = "../normfs-store" }
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
 bytes = "1.12.2"
@@ -27,6 +27,6 @@ futures-core = "0.3.34"
 
 [dev-dependencies]
 env_logger = { workspace = true }
-normfs-wal = { version = "0.5.0", path = "../normfs-wal" }
+normfs-wal = { version = "0.5.1", path = "../normfs-wal" }
 tempfile = { workspace = true }
 uuid = { version = "1.29.3", features = ["v4"] }
