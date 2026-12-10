@@ -1,26 +1,21 @@
 mod bucket_check;
 #[cfg(test)]
 mod bucket_check_test;
-pub(crate) mod lookup;
-mod mem;
-pub mod read_wait;
-#[cfg(test)]
-mod read_wait_test;
-pub mod server;
-pub mod proto {
-    include!("proto/normfs.rs");
-    pub mod system {
-        include!("proto/normfs.system.rs");
-    }
-}
 mod cloud_target;
 mod config;
 mod live_direct;
+pub(crate) mod lookup;
+mod mem;
 mod memory_pointers;
 #[cfg(test)]
 mod memory_pointers_test;
 mod offload;
+pub mod proto;
+pub mod read_wait;
+#[cfg(test)]
+mod read_wait_test;
 pub(crate) mod reader_fsm;
+pub mod server;
 mod system;
 
 use bytes::Bytes;

@@ -8,12 +8,12 @@ mod frame_test;
 mod net;
 #[cfg(test)]
 mod net_test;
-mod request;
+pub(crate) mod request;
 #[cfg(test)]
-mod request_test;
-mod response;
+pub(crate) mod request_test;
+pub(crate) mod response;
 #[cfg(test)]
-mod response_test;
+pub(crate) mod response_test;
 
 #[cfg(feature = "websocket")]
 pub mod websocket;

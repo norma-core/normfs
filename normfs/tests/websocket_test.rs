@@ -7,11 +7,8 @@ use common::{entries, memory_fs};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use normfs::proto::{
-    read_response, ClientRequest, Encoding, PingRequest, ReadRequest, ServerResponse, WriteRequest,
-};
+use normfs::proto::{read_response, Encoding, Request, ServerResponse};
 use normfs::{NormFS, QueueSettings};
-use prost::Message;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,14 +79,12 @@ fn frame(payload: &[u8]) -> Vec<u8> {
 }
 
 fn ping_frame(sequence: u64) -> Vec<u8> {
-    let payload = ClientRequest {
-        ping: Some(PingRequest {
-            sequence,
-            client_timestamp_ns: 0,
-        }),
-        ..Default::default()
+    let payload = Request::Ping {
+        sequence,
+        client_timestamp_ns: 0,
     }
-    .encode_to_vec();
+    .encode()
+    .unwrap();
     frame(&payload)
 }
 
@@ -108,7 +103,7 @@ async fn read_frame<R: AsyncReadExt + Unpin>(stream: &mut R) -> (u8, Vec<u8>) {
 async fn read_response(stream: &mut TcpStream) -> ServerResponse {
     let (opcode, payload) = read_frame(stream).await;
     assert_eq!(opcode, 0x2);
-    ServerResponse::decode(payload.as_slice()).unwrap()
+    ServerResponse::decode(payload.into()).unwrap()
 }
 
 #[tokio::test]
@@ -121,7 +116,7 @@ async fn a_lone_reply_reaches_the_client_without_further_traffic() {
     let response = tokio::time::timeout(Duration::from_secs(2), read_response(&mut stream))
         .await
         .expect("the reply stayed in the server's write buffer");
-    assert_eq!(response.ping.unwrap().request.unwrap().sequence, 7);
+    assert_eq!(response.ping().unwrap().request.unwrap().sequence, 7);
 }
 
 #[tokio::test]
@@ -143,7 +138,7 @@ async fn response_written_mid_frame_does_not_drop_the_frame() {
         let response = tokio::time::timeout(Duration::from_secs(2), read_response(&mut stream))
             .await
             .expect("no response to the second ping");
-        sequences.push(response.ping.unwrap().request.unwrap().sequence);
+        sequences.push(response.ping().unwrap().request.unwrap().sequence);
     }
     sequences.sort();
     assert_eq!(sequences, [1, 2]);
@@ -158,22 +153,19 @@ async fn writes_from_one_connection_land_in_order() {
     const N: u64 = 2000;
     let mut burst = Vec::new();
     for i in 0..N {
-        let request = ClientRequest {
-            write: Some(WriteRequest {
-                write_id: i,
-                queue_id: "order".into(),
-                packets: vec![Bytes::copy_from_slice(&i.to_le_bytes())],
-            }),
-            ..Default::default()
+        let request = Request::Write {
+            write_id: i,
+            queue_id: "order",
+            packets: &[Bytes::copy_from_slice(&i.to_le_bytes())],
         };
-        burst.extend(frame(&request.encode_to_vec()));
+        burst.extend(frame(&request.encode().unwrap()));
     }
     stream.write_all(&burst).await.unwrap();
     for _ in 0..N {
         let response = tokio::time::timeout(Duration::from_secs(5), read_response(&mut stream))
             .await
             .expect("a write went unanswered");
-        assert_eq!(response.write.unwrap().result, 0);
+        assert_eq!(response.write().unwrap().result_value(), 0);
     }
 
     let got = entries(&fs, "order", N as usize).await;
@@ -192,41 +184,43 @@ async fn a_client_that_asks_gets_zstd_over_a_websocket() {
     let data: Vec<u8> = (0..4096)
         .flat_map(|pid| format!("pid={pid} user=root status=sleeping\n").into_bytes())
         .collect();
-    let write = ClientRequest {
-        write: Some(WriteRequest {
-            write_id: 0,
-            queue_id: "system/rx".into(),
-            packets: vec![Bytes::from(data.clone())],
-        }),
-        ..Default::default()
+    let write = Request::Write {
+        write_id: 0,
+        queue_id: "system/rx",
+        packets: &[Bytes::from(data.clone())],
     };
     stream
-        .write_all(&frame(&write.encode_to_vec()))
+        .write_all(&frame(&write.encode().unwrap()))
         .await
         .unwrap();
-    assert_eq!(read_response(&mut stream).await.write.unwrap().result, 0);
+    assert_eq!(
+        read_response(&mut stream)
+            .await
+            .write()
+            .unwrap()
+            .result_value(),
+        0
+    );
 
-    let read = ClientRequest {
-        read: Some(ReadRequest {
-            read_id: 1,
-            queue_id: "system/rx".into(),
-            step: 1,
-            offset: None,
-            limit: 1,
-            accept_encodings: vec![Encoding::EncZstd as i32],
-        }),
-        ..Default::default()
+    let read = Request::Read {
+        read_id: 1,
+        queue_id: "system/rx",
+        step: 1,
+        offset: None,
+        limit: 1,
+        accept_encodings: &[Encoding::EncZstd as i32],
     };
     stream
-        .write_all(&frame(&read.encode_to_vec()))
+        .write_all(&frame(&read.encode().unwrap()))
         .await
         .unwrap();
-    let entry = loop {
-        let read = read_response(&mut stream).await.read.unwrap();
-        if read.result == read_response::Result::RrEntry as i32 {
-            break read;
+    let response = loop {
+        let response = read_response(&mut stream).await;
+        if response.read().unwrap().result() == read_response::Result::RrEntry {
+            break response;
         }
     };
-    assert_eq!(entry.encoding, Encoding::EncZstd as i32);
-    assert_eq!(normfs_store::zstd_decompress(&entry.data).unwrap(), data);
+    let entry = response.read().unwrap();
+    assert_eq!(entry.encoding(), Encoding::EncZstd);
+    assert_eq!(normfs_store::zstd_decompress(&entry.data()).unwrap(), data);
 }

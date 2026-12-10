@@ -9,10 +9,9 @@ use tokio::sync::{mpsc, Notify, OwnedSemaphorePermit, Semaphore};
 use uintn::UintN;
 
 use crate::proto::{
-    read_response, write_response, ClientRequest, Id, PingRequest, PingResponse, ReadRequest,
-    ReadResponse, ServerResponse, SetupRequest, SetupResponse, WriteRequest, WriteResponse,
+    read_response, write_response, ClientRequest, Encoding, OffsetType, PingRequest, ReadRequest,
+    Response, SetupRequest, WriteRequest,
 };
-use crate::proto::{Encoding, OffsetType};
 use crate::read_wait::ReadWait;
 use crate::{DataSource, Error, NormFS};
 use normfs_types::events::{EventSink, SystemEvent};
@@ -305,25 +304,26 @@ impl Drop for InFlight {
     }
 }
 
-/// Convert DataSource to protobuf enum value
-fn data_source_to_proto(source: DataSource) -> i32 {
+fn data_source_to_proto(source: DataSource) -> read_response::DataSource {
     use read_response::DataSource as ProtoDataSource;
     match source {
-        DataSource::None => ProtoDataSource::DsNone as i32,
-        DataSource::Cloud => ProtoDataSource::DsCloud as i32,
-        DataSource::DiskStore => ProtoDataSource::DsDiskStore as i32,
-        DataSource::DiskWal => ProtoDataSource::DsDiskWal as i32,
-        DataSource::Memory => ProtoDataSource::DsMemory as i32,
+        DataSource::None => ProtoDataSource::DsNone,
+        DataSource::Cloud => ProtoDataSource::DsCloud,
+        DataSource::DiskStore => ProtoDataSource::DsDiskStore,
+        DataSource::DiskWal => ProtoDataSource::DsDiskWal,
+        DataSource::Memory => ProtoDataSource::DsMemory,
     }
 }
 
 /// Trait for sending responses back to the client
 /// This abstracts the transport layer (TCP, WebSocket, etc.)
 pub trait ResponseSender: Send + Sync {
-    fn send_response(
-        &self,
-        response: ServerResponse,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
+    /// The response borrows from the caller: a sender encodes it before its
+    /// future completes and keeps nothing of it.
+    fn send_response<'a>(
+        &'a self,
+        response: Response<'a>,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
     fn client_id(&self) -> String;
 }
 
@@ -414,29 +414,24 @@ impl CommandProcessor {
         }
 
         if let Some(read) = request.read {
-            let permit = if read.limit == 0 {
+            let permit = if read.limit() == 0 {
                 match self.follows.clone().try_acquire_owned() {
                     Ok(permit) => permit,
                     Err(_) => {
                         warn!(
                             "Follow refused, too many on this connection (client_id: {}, read_id: {}, limit: {})",
                             sender.client_id(),
-                            read.read_id,
+                            read.read_id(),
                             MAX_FOLLOWS
                         );
-                        let response = ServerResponse {
-                            read: Some(ReadResponse {
-                                read_id: read.read_id,
-                                result: read_response::Result::RrServerError as i32,
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        };
                         // Sent from its own task so a backed-up link does not hold up
                         // the pings and writes behind it, under the in-flight cap.
                         let sender = sender.clone();
+                        let read_id = read.read_id();
                         self.spawn(async move {
-                            let _ = sender.send_response(response).await;
+                            let refused =
+                                Response::read(read_id, read_response::Result::RrServerError);
+                            let _ = sender.send_response(refused).await;
                         })
                         .await;
                         return;
@@ -456,7 +451,7 @@ impl CommandProcessor {
     /// Hands the write to its queue's writer, so a connection's writes to one
     /// queue land in the order sent while a stuck queue holds up only its own.
     fn queue_write<T: ResponseSender + 'static>(&self, mut job: WriteJob, sender: &Arc<T>) {
-        let queue = self.normfs.resolve(job.0.queue_id.as_str());
+        let queue = self.normfs.resolve(job.0.queue_id());
         // Sent under the lock: a writer only leaves the map under it, after
         // finding its channel empty.
         let mut writers = self.writers.lock().unwrap();
@@ -515,13 +510,11 @@ impl CommandProcessor {
             request.version
         );
 
-        let response = ServerResponse {
-            setup: Some(SetupResponse {
-                version: request.version,
-                instance_id_bytes: self.normfs.get_instance_id_bytes(),
-                instance_id: self.normfs.get_instance_id().to_string(),
-            }),
-            ..Default::default()
+        let instance_id_bytes = self.normfs.get_instance_id_bytes();
+        let response = Response::Setup {
+            version: request.version,
+            instance_id_bytes: &instance_id_bytes,
+            instance_id: self.normfs.get_instance_id(),
         };
 
         let _ = sender.send_response(response).await;
@@ -534,13 +527,10 @@ impl CommandProcessor {
             request.sequence
         );
 
-        let response = ServerResponse {
-            ping: Some(PingResponse {
-                local_stamp_ns: get_local_stamp_ns(),
-                monotonic_stamp_ns: get_monotonic_stamp_ns(),
-                request: Some(request),
-            }),
-            ..Default::default()
+        let response = Response::Ping {
+            local_stamp_ns: get_local_stamp_ns(),
+            monotonic_stamp_ns: get_monotonic_stamp_ns(),
+            request: Some(request),
         };
 
         let _ = sender.send_response(response).await;
@@ -554,42 +544,36 @@ impl CommandProcessor {
         debug!(
             "Handling WriteRequest (client_id: {}, write_id: {}, queue_id: {}, num_packets: {})",
             sender.client_id(),
-            request.write_id,
-            request.queue_id,
-            request.packets.len()
+            request.write_id(),
+            request.queue_id(),
+            request.packets().len()
         );
 
-        let write_id = request.write_id;
+        let write_id = request.write_id();
 
-        if request.packets.is_empty() {
-            let response = ServerResponse {
-                write: Some(WriteResponse {
-                    write_id,
-                    result: write_response::Result::WrDone as i32,
-                    ids: vec![],
-                }),
-                ..Default::default()
+        if request.packets().len() == 0 {
+            let response = Response::Write {
+                write_id,
+                result: write_response::Result::WrDone,
+                ids: &[],
             };
             let _ = sender.send_response(response).await;
             return;
         }
 
-        let packets: Vec<Bytes> = request.packets.into_iter().collect();
+        let packets: Vec<Bytes> = request.packets().collect();
 
-        let queue_id = normfs.resolve(request.queue_id.as_str());
+        let queue_id = normfs.resolve(request.queue_id());
 
         if let Err(e) = normfs.ensure_queue_exists_for_write(&queue_id).await {
             error!(
                 "Failed to ensure queue exists (client_id: {}, write_id: {}, queue_id: {}, error: {:?})",
                 sender.client_id(), write_id, queue_id.short(), e
             );
-            let response = ServerResponse {
-                write: Some(WriteResponse {
-                    write_id,
-                    result: write_response::Result::WrServerError as i32,
-                    ids: vec![],
-                }),
-                ..Default::default()
+            let response = Response::Write {
+                write_id,
+                result: write_response::Result::WrServerError,
+                ids: &[],
             };
             let _ = sender.send_response(response).await;
             return;
@@ -606,40 +590,33 @@ impl CommandProcessor {
 
         match result {
             Ok(ids) => {
-                let id_messages: Vec<Id> = ids
+                // One allocation for every id of the batch.
+                let mut buffer = BytesMut::new();
+                let ids: Vec<Bytes> = ids
                     .into_iter()
                     .map(|id| {
-                        let mut buffer = BytesMut::new();
                         id.write_value_to_buffer(&mut buffer);
-                        Id {
-                            raw: buffer.freeze(),
-                        }
+                        buffer.split().freeze()
                     })
                     .collect();
 
-                let response = ServerResponse {
-                    write: Some(WriteResponse {
-                        write_id,
-                        result: write_response::Result::WrDone as i32,
-                        ids: id_messages,
-                    }),
-                    ..Default::default()
+                let response = Response::Write {
+                    write_id,
+                    result: write_response::Result::WrDone,
+                    ids: &ids,
                 };
                 let _ = sender.send_response(response).await;
             }
             Err(e) => {
                 error!(
                     "Failed to write to queue (client_id: {}, queue_id: {}, write_id: {}, error: {:?})",
-                    sender.client_id(), request.queue_id, write_id, e
+                    sender.client_id(), request.queue_id(), write_id, e
                 );
 
-                let response = ServerResponse {
-                    write: Some(WriteResponse {
-                        write_id,
-                        result: write_response::Result::WrServerError as i32,
-                        ids: vec![],
-                    }),
-                    ..Default::default()
+                let response = Response::Write {
+                    write_id,
+                    result: write_response::Result::WrServerError,
+                    ids: &[],
                 };
                 let _ = sender.send_response(response).await;
             }
@@ -647,85 +624,54 @@ impl CommandProcessor {
     }
 
     async fn handle_read<T: ResponseSender>(&self, request: ReadRequest, sender: &Arc<T>) {
-        let read_id = request.read_id;
-        let queue_id = self.normfs.resolve(request.queue_id.as_str());
+        let read_id = request.read_id();
+        let queue_id = self.normfs.resolve(request.queue_id());
 
         if let Err(e) = self.normfs.ensure_queue_exists_for_read(&queue_id).await {
             error!(
                 "Failed to ensure queue exists (client_id: {}, read_id: {}, queue_id: {}, error: {:?})",
                 sender.client_id(), read_id, queue_id.short(), e
             );
-            let response = ServerResponse {
-                read: Some(ReadResponse {
-                    read_id,
-                    result: read_response::Result::RrServerError as i32,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
+            let response = Response::read(read_id, read_response::Result::RrServerError);
             let _ = sender.send_response(response).await;
             return;
         }
 
-        let offset_id = if let Some(offset) = &request.offset {
-            if let Some(id) = &offset.id {
-                if !id.raw.is_empty() {
-                    match UintN::read_value_from_slice(&id.raw, id.raw.len()) {
-                        Ok(id) => id,
-                        Err(e) => {
-                            error!(
-                                "Failed to parse offset id (client_id: {}, read_id: {}, error: {:?})",
-                                sender.client_id(), read_id, e
-                            );
-                            let response = ServerResponse {
-                                read: Some(ReadResponse {
-                                    read_id,
-                                    result: read_response::Result::RrNotFound as i32,
-                                    ..Default::default()
-                                }),
-                                ..Default::default()
-                            };
-                            let _ = sender.send_response(response).await;
-                            return;
-                        }
-                    }
-                } else {
-                    UintN::zero()
+        let offset = request.offset();
+        let offset_id = match offset.and_then(|o| o.id).filter(|raw| !raw.is_empty()) {
+            Some(raw) => match UintN::read_value_from_slice(raw, raw.len()) {
+                Ok(id) => id,
+                Err(e) => {
+                    error!(
+                        "Failed to parse offset id (client_id: {}, read_id: {}, error: {:?})",
+                        sender.client_id(),
+                        read_id,
+                        e
+                    );
+                    let response = Response::read(read_id, read_response::Result::RrNotFound);
+                    let _ = sender.send_response(response).await;
+                    return;
                 }
-            } else {
-                UintN::zero()
-            }
-        } else {
-            UintN::zero()
+            },
+            None => UintN::zero(),
         };
 
-        let offset_type = request
-            .offset
-            .as_ref()
-            .and_then(|o| OffsetType::try_from(o.r#type).ok())
-            .unwrap_or(OffsetType::OtAbsolute);
+        let offset_type = offset.map_or(OffsetType::OtAbsolute, |o| o.offset_type());
 
         let position = match offset_type {
             OffsetType::OtAbsolute => ReadPosition::Absolute(offset_id.clone()),
             OffsetType::OtShiftFromTail => ReadPosition::ShiftFromTail(offset_id.clone()),
         };
 
-        let limit = request.limit;
-        let step = if request.step == 0 { 1 } else { request.step };
+        let limit = request.limit();
+        let step = request.step().max(1);
 
         debug!(
             "Handling ReadRequest (client_id: {}, read_id: {}, queue_id: {}, offset_id: {}, position: {:?}, limit: {}, step: {})",
             sender.client_id(), read_id, queue_id.short(), offset_id, position, limit, step
         );
 
-        let start_response = ServerResponse {
-            read: Some(ReadResponse {
-                read_id,
-                result: read_response::Result::RrStart as i32,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
+        let start_response = Response::read(read_id, read_response::Result::RrStart);
 
         if !sender.send_response(start_response).await {
             warn!(
@@ -738,10 +684,8 @@ impl CommandProcessor {
 
         // Only a client that asked for zstd gets it, and only on queues
         // stored with it.
-        let compress = self.normfs.stores_compressed(&queue_id)
-            && request
-                .accept_encodings
-                .contains(&(Encoding::EncZstd as i32));
+        let compress =
+            self.normfs.stores_compressed(&queue_id) && request.accepts(Encoding::EncZstd);
 
         let (tx, rx) = mpsc::channel(2048);
 
@@ -766,22 +710,18 @@ impl CommandProcessor {
         });
         let report = (self.normfs.events.clone(), queue_id.clone());
         let mut entries = encoded(rx, compress, report, wait);
+        let mut id = BytesMut::new();
         while let Some((entry, (data, encoding))) = entries.recv().await {
-            let mut buffer = BytesMut::new();
-            entry.id.write_value_to_buffer(&mut buffer);
+            id.clear();
+            entry.id.write_value_to_buffer(&mut id);
 
-            let entry_response = ServerResponse {
-                read: Some(ReadResponse {
-                    read_id,
-                    result: read_response::Result::RrEntry as i32,
-                    id: Some(Id {
-                        raw: buffer.freeze(),
-                    }),
-                    data,
-                    data_source: data_source_to_proto(entry.source),
-                    encoding: encoding as i32,
-                }),
-                ..Default::default()
+            let entry_response = Response::Read {
+                read_id,
+                result: read_response::Result::RrEntry,
+                id: Some(&id),
+                data: &data,
+                data_source: data_source_to_proto(entry.source),
+                encoding,
             };
 
             if !sender.send_response(entry_response).await {
@@ -798,14 +738,7 @@ impl CommandProcessor {
             Ok(Ok(subscribed)) => {
                 if !subscribed {
                     // Send RR_END response only if not subscribed
-                    let end_response = ServerResponse {
-                        read: Some(ReadResponse {
-                            read_id,
-                            result: read_response::Result::RrEnd as i32,
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    };
+                    let end_response = Response::read(read_id, read_response::Result::RrEnd);
                     let _ = sender.send_response(end_response).await;
                 } else {
                     // Subscribed - entries will continue to be sent indefinitely, no END message
@@ -825,14 +758,8 @@ impl CommandProcessor {
                             read_id,
                             queue_id.short()
                         );
-                        let error_response = ServerResponse {
-                            read: Some(ReadResponse {
-                                read_id,
-                                result: read_response::Result::RrQueueNotFound as i32,
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        };
+                        let error_response =
+                            Response::read(read_id, read_response::Result::RrQueueNotFound);
                         let _ = sender.send_response(error_response).await;
                     }
                     Error::NotFound => {
@@ -842,14 +769,8 @@ impl CommandProcessor {
                             read_id,
                             queue_id.short()
                         );
-                        let error_response = ServerResponse {
-                            read: Some(ReadResponse {
-                                read_id,
-                                result: read_response::Result::RrNotFound as i32,
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        };
+                        let error_response =
+                            Response::read(read_id, read_response::Result::RrNotFound);
                         let _ = sender.send_response(error_response).await;
                     }
                     Error::ClientDisconnected => {
@@ -888,14 +809,8 @@ impl CommandProcessor {
                             "Read stream failed (client_id: {}, read_id: {}, queue_id: {}, error: {:?})",
                             sender.client_id(), read_id, queue_id.short(), err
                         );
-                        let error_response = ServerResponse {
-                            read: Some(ReadResponse {
-                                read_id,
-                                result: read_response::Result::RrServerError as i32,
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        };
+                        let error_response =
+                            Response::read(read_id, read_response::Result::RrServerError);
                         let _ = sender.send_response(error_response).await;
                     }
                 }
@@ -907,14 +822,7 @@ impl CommandProcessor {
                     read_id,
                     e
                 );
-                let error_response = ServerResponse {
-                    read: Some(ReadResponse {
-                        read_id,
-                        result: read_response::Result::RrServerError as i32,
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                };
+                let error_response = Response::read(read_id, read_response::Result::RrServerError);
                 let _ = sender.send_response(error_response).await;
             }
         }

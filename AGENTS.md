@@ -113,7 +113,10 @@ depends on:
   reachable contradiction and is treated as a failure.
 - C tests exist only for what WP cannot reach — assumed syscall shims, compiler
   intrinsics (the CRC32C hardware path is checked against the proven portable
-  one). Do not add executable tests for something already proved.
+  one), and the two system event files that have no proof target:
+  `normfs/c/src/event_encode.c`, whose generated writer carries no contracts,
+  and `event_decode.c`, whose postcondition the provers do not settle in their
+  time limit. Do not add executable tests for something already proved.
 - Proof parallelism is capped per module on purpose. `normfs-wal` holds it at 2
   because the entry codec's quantified byte clauses make Z3 time out under
   load, and a proof that depends on machine load is not a proof.
@@ -124,6 +127,23 @@ either; adding a `verify-*` target to a module's `CMakeLists.txt` is enough.
 Do not introduce a hand-maintained list that mirrors the tree. The proof job
 runs only when the C layer changes (`*/c/**`, `**.c`, `**.h`, `verify/**`);
 `ci.yml` runs on everything.
+
+Two targets are proved on a workstation and never in CI: `verify-request-encode`
+and `verify-response-decode`, the client's half of the wire in `normfs/c`. Each
+carries a `# local-only:` line in
+that `CMakeLists.txt`, which is what keeps it out of the CI matrix. CI going
+green therefore says nothing about them. After a change to
+`normfs/c/src/{request_encode,response_decode}.c`, `wire_read.h`,
+their headers, or the generated `normfs/c/gremlin/*.h`, run them and put the
+goal and smoke-test counts in the PR:
+
+```sh
+make -f verify/Makefile list-local-targets          # what CI leaves out
+make -f verify/Makefile verify-request-encode       # each takes tens of minutes
+make -f verify/Makefile verify-response-decode
+```
+
+`make -f verify/Makefile verify` runs them along with everything else.
 
 ## Rust ↔ C FFI
 
@@ -187,7 +207,14 @@ make -f verify/Makefile verify-seed          # one module's proof
 make -f verify/Makefile docker-verify        # inside the pinned image
 ```
 
-CI needs `protoc` (`protobuf-compiler`) for the prost build.
+No build step needs `protoc`. The wire messages are encoded and decoded by
+gremlin.c's generated headers in `normfs/c/gremlin/`, checked in. `normfs::proto`
+holds no copy of a message: a decoded one is the `Bytes` it arrived in plus the
+spans the C found, read through accessors, and an encoder takes its fields
+borrowed. Do not add an owned struct per message there; the one set that exists
+is `proto/model_test.rs`, for tests to compare against. After a change to a
+`.proto`, regenerate the headers as `normfs/c/gremlin/README.md` says, then
+update the `#[repr(C)]` mirrors and accessors in `normfs/src/proto/`.
 
 `verify-*` targets work on macOS. `docker-verify` is currently broken under
 Rosetta — use CI or a Linux host for the pinned-image run.

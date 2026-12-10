@@ -17,19 +17,6 @@ fn fs_include_dir(manifest_dir: &Path) -> PathBuf {
 }
 
 fn main() -> Result<()> {
-    let out_dir = PathBuf::from("src/proto");
-
-    prost_build::Config::new()
-        .out_dir(&out_dir)
-        .bytes(["."])
-        .compile_protos(
-            &["proto/normfs.proto", "proto/normfs_system.proto"],
-            &["proto/"],
-        )?;
-
-    println!("cargo:rerun-if-changed=proto/normfs.proto");
-    println!("cargo:rerun-if-changed=proto/normfs_system.proto");
-
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let include_dir = manifest_dir.join("c/include");
     let gremlin_dir = manifest_dir.join("c/gremlin");
@@ -54,14 +41,22 @@ fn main() -> Result<()> {
                 "c/src/net_sys.c"
             },
         ),
+        manifest_dir.join("c/src/event_decode.c"),
+        manifest_dir.join("c/src/event_encode.c"),
         manifest_dir.join("c/src/request.c"),
+        manifest_dir.join("c/src/request_encode.c"),
         manifest_dir.join("c/src/response.c"),
+        manifest_dir.join("c/src/response_decode.c"),
         manifest_dir.join("c/src/walk.c"),
     ];
     println!("cargo:rerun-if-changed={}", include_dir.display());
     println!("cargo:rerun-if-changed={}", uintn_include_dir.display());
     println!("cargo:rerun-if-changed={}", fs_include_dir.display());
     println!("cargo:rerun-if-changed={}", gremlin_dir.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        manifest_dir.join("c/src/wire_read.h").display()
+    );
     for source in &sources {
         println!("cargo:rerun-if-changed={}", source.display());
     }

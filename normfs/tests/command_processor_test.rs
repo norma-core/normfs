@@ -1,7 +1,7 @@
 mod common;
 
 use common::memory_fs;
-use normfs::proto::{ClientRequest, PingRequest, ReadRequest, ServerResponse};
+use normfs::proto::{ClientRequest, PingRequest, Request, Response};
 use normfs::server::{CommandProcessor, ResponseSender};
 use std::future::Future;
 use std::pin::Pin;
@@ -18,10 +18,10 @@ struct Stalled {
 }
 
 impl ResponseSender for Stalled {
-    fn send_response(
-        &self,
-        _response: ServerResponse,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+    fn send_response<'a>(
+        &'a self,
+        _response: Response<'a>,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(async move {
             let mut open = self.open.clone();
             let _ = open.wait_for(|open| *open).await;
@@ -86,15 +86,15 @@ async fn a_client_that_does_not_read_stops_being_served() {
 }
 
 fn follow(read_id: u64) -> ClientRequest {
-    ClientRequest {
-        read: Some(ReadRequest {
-            read_id,
-            queue_id: "follow".into(),
-            limit: 0,
-            ..Default::default()
-        }),
-        ..Default::default()
-    }
+    let follow = Request::Read {
+        read_id,
+        queue_id: "follow",
+        offset: None,
+        limit: 0,
+        step: 0,
+        accept_encodings: &[],
+    };
+    ClientRequest::decode(follow.encode().unwrap().into()).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -394,7 +394,6 @@ async fn a_cloud_queue_named_like_a_parents_file_ids_is_refused() {
 
 async fn landed_records(fs: &NormFS, want: usize) -> Vec<normfs::proto::system::Event> {
     use normfs::proto::system::{self as pb, EventType};
-    use prost::Message;
 
     let system = fs.resolve(normfs::SYSTEM_QUEUE);
     let mut landed = Vec::new();
@@ -425,9 +424,9 @@ async fn landed_records(fs: &NormFS, want: usize) -> Vec<normfs::proto::system::
     landed
 }
 
-fn id_of(id: &Option<normfs::proto::Id>) -> UintN {
-    let raw = &id.as_ref().unwrap().raw;
-    UintN::read_value_from_slice(raw, raw.len()).unwrap()
+fn id_of(id: Option<Bytes>) -> UintN {
+    let raw = id.unwrap();
+    UintN::read_value_from_slice(&raw, raw.len()).unwrap()
 }
 
 /// Checks each record against the object it names.
@@ -439,23 +438,23 @@ async fn assert_landed(
 ) {
     assert_eq!(landed.len() as u64, files, "one record per object");
     for (n, file) in landed.iter().enumerate() {
-        let facts = file.file.as_ref().unwrap();
-        let in_cloud = file.in_cloud.as_ref().unwrap();
-        let file_id = id_of(&facts.file_id);
+        let facts = file.file().unwrap();
+        let in_cloud = file.in_cloud().unwrap();
+        let file_id = id_of(facts.file_id());
         assert_eq!(file_id, UintN::from(n as u64 + 1));
-        assert_eq!(id_of(&in_cloud.in_cloud_through), file_id);
-        assert_eq!(id_of(&facts.first_id), UintN::from(n as u64 * PER_PAGE));
-        assert_eq!(facts.num_entries, PER_PAGE);
+        assert_eq!(id_of(in_cloud.in_cloud_through()), file_id);
+        assert_eq!(id_of(facts.first_id()), UintN::from(n as u64 * PER_PAGE));
+        assert_eq!(facts.num_entries(), PER_PAGE);
         let object = object(cloud, queue, n as u64 + 1).await.unwrap();
-        assert_eq!(in_cloud.key, queue.to_cloud_key(&cloud.prefix, &file_id));
-        assert_eq!(facts.file_bytes, object.len() as u64);
+        assert_eq!(in_cloud.key(), queue.to_cloud_key(&cloud.prefix, &file_id));
+        assert_eq!(facts.file_bytes(), object.len() as u64);
         let (auth, _) = normfs_store::AnyFileAuthentication::from_bytes(&object).unwrap();
-        assert_eq!(facts.content_signature, auth.content_signature());
+        assert_eq!(facts.content_signature(), auth.content_signature());
         assert_eq!(
             facts.signature_type(),
             normfs::proto::system::SignatureType::StMlDsa65
         );
-        assert_eq!(facts.authentication_version, 1);
+        assert_eq!(facts.authentication_version(), 1);
     }
 }
 

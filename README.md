@@ -140,8 +140,7 @@ Coming soon. Protocol specification available for implementing additional client
 
 ## 🚀 Quick Start
 
-Build prerequisites: Rust 1.99 or later, a C compiler, and Protocol Buffers'
-`protoc` on `PATH` (`protobuf-compiler` on Debian/Ubuntu). On Windows, use
+Build prerequisites: Rust 1.99 or later and a C compiler. On Windows, use
 Visual Studio C++ Build Tools for MSVC, or a MinGW-w64 toolchain for GNU builds.
 
 ```bash
@@ -409,7 +408,7 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.5.2** — Active development, API may change before 1.0. The `dev` branch
+**v0.6.0** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
 
 Version 0.5.0 adds Bearer-authenticated cloud storage, live offload destination

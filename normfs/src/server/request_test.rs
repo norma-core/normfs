@@ -1,10 +1,9 @@
 use bytes::Bytes;
-use prost::Message;
 
 use super::request::{decode_request, RequestError};
-use crate::proto::{
-    ClientRequest, Id, Offset, PingRequest, ReadRequest, SetupRequest, WriteRequest,
-};
+use crate::proto::golden_test::fnv;
+use crate::proto::model_test::{ClientRequest, Offset, ReadRequest, WriteRequest};
+use crate::proto::{PingRequest, SetupRequest};
 
 fn write(id: u64, queue: &str, packets: usize) -> WriteRequest {
     WriteRequest {
@@ -23,14 +22,14 @@ fn read(id: u64, queue: &str, encodings: usize, raw: Option<Vec<u8>>) -> ReadReq
         step: id % 3,
         accept_encodings: (0..encodings).map(|i| (i % 3) as i32 - 1).collect(),
         offset: raw.map(|raw| Offset {
-            id: Some(Id { raw: raw.into() }),
+            id: Some(raw.into()),
             r#type: 1,
         }),
         limit: id.wrapping_mul(0x9e37_79b9_7f4a_7c15),
     }
 }
 
-fn requests() -> Vec<ClientRequest> {
+pub(crate) fn requests() -> Vec<ClientRequest> {
     vec![
         ClientRequest::default(),
         ClientRequest {
@@ -63,7 +62,7 @@ fn requests() -> Vec<ClientRequest> {
         ClientRequest {
             read: Some(ReadRequest {
                 offset: Some(Offset {
-                    id: Some(Id::default()),
+                    id: Some(Bytes::new()),
                     r#type: 0,
                 }),
                 ..Default::default()
@@ -79,21 +78,25 @@ fn requests() -> Vec<ClientRequest> {
     ]
 }
 
-fn assert_same(buf: &[u8]) {
-    let expected = ClientRequest::decode(buf).expect("prost accepts the buffer");
-    assert_eq!(decode_request(buf).unwrap(), expected);
+fn encode(request: &ClientRequest) -> Vec<u8> {
+    request.encode()
+}
+
+fn decode(buf: &[u8]) -> Result<ClientRequest, RequestError> {
+    decode_request(Bytes::copy_from_slice(buf)).map(|request| ClientRequest::of(&request))
 }
 
 #[test]
-fn test_matches_prost() {
+fn test_decodes_what_the_encoder_writes() {
     for request in requests() {
-        assert_same(&request.encode_to_vec());
+        assert_eq!(decode(&encode(&request)), Ok(request));
     }
 }
 
 #[test]
 fn test_unknown_fields_are_skipped() {
-    let mut buf = requests().last().unwrap().encode_to_vec();
+    let request = requests().pop().unwrap();
+    let mut buf = encode(&request);
     // field 99 varint, field 98 fixed64, field 97 bytes, field 96 fixed32
     buf.extend_from_slice(&[0x98, 0x06, 0x96, 0x01]);
     buf.extend_from_slice(&[0x91, 0x06, 1, 2, 3, 4, 5, 6, 7, 8]);
@@ -101,35 +104,41 @@ fn test_unknown_fields_are_skipped() {
     buf.extend_from_slice(&[0x85, 0x06, 1, 2, 3, 4]);
     // field 95 a group holding field 1 and an empty group 94
     buf.extend_from_slice(&[0xfb, 0x05, 0x08, 0x01, 0xf3, 0x05, 0xf4, 0x05, 0xfc, 0x05]);
-    assert_same(&buf);
+    assert_eq!(decode(&buf), Ok(request));
 }
 
 #[test]
-fn test_unpacked_encodings_match_prost() {
+fn test_unpacked_encodings_are_read() {
     // ReadRequest { accept_encodings: [1, 0, 1] } written unpacked, field 4 wire type 0
     let read = [0x20, 0x01, 0x20, 0x00, 0x20, 0x01];
     let mut buf = vec![0x5a, read.len() as u8];
     buf.extend_from_slice(&read);
-    assert_same(&buf);
+    let decoded = decode(&buf).unwrap();
+    assert_eq!(decoded.read.unwrap().accept_encodings, [1, 0, 1]);
 }
 
 #[test]
-fn test_rejects_what_prost_rejects() {
-    let full = requests().last().unwrap().encode_to_vec();
+fn test_a_cut_request_decodes_only_at_a_field_boundary() {
+    // Where prost accepted a prefix of this request, with the FNV-1a of what
+    // it decoded there, encoded again.
+    const ACCEPTED: [(usize, u64); 3] = [
+        (4, 0x9e27_f2d3_05a0_5247),
+        (6, 0x7e29_eb09_b458_8e9d),
+        (2230, 0xed82_9b75_1315_1c73),
+    ];
+    let full = encode(requests().last().unwrap());
     for cut in 1..full.len() {
-        match ClientRequest::decode(&full[..cut]) {
-            Ok(expected) => assert_eq!(decode_request(&full[..cut]), Ok(expected), "cut at {cut}"),
-            Err(_) => assert!(decode_request(&full[..cut]).is_err(), "cut at {cut}"),
+        let decoded = decode(&full[..cut]);
+        match ACCEPTED.iter().find(|(at, _)| *at == cut) {
+            Some((_, hash)) => assert_eq!(fnv(&encode(&decoded.unwrap())), *hash, "cut at {cut}"),
+            None => assert!(decoded.is_err(), "cut at {cut}"),
         }
     }
     // field 0
-    assert_eq!(
-        decode_request(&[0x00, 0x00]),
-        Err(RequestError::BadFieldNum)
-    );
+    assert_eq!(decode(&[0x00, 0x00]), Err(RequestError::BadFieldNum));
     // write queue id that is not UTF-8
     assert_eq!(
-        decode_request(&[0x52, 0x03, 0x12, 0x01, 0xff]),
+        decode(&[0x52, 0x03, 0x12, 0x01, 0xff]),
         Err(RequestError::InvalidUtf8)
     );
     // an end without a start, a group never closed, wire types 6 and 7
@@ -140,8 +149,7 @@ fn test_rejects_what_prost_rejects() {
         &[0xff, 0x05, 0x01],
     ] {
         let buf = [&full[..], tail].concat();
-        assert!(ClientRequest::decode(&buf[..]).is_err());
-        assert!(decode_request(&buf).is_err());
+        assert!(decode(&buf).is_err());
     }
 }
 
@@ -155,27 +163,26 @@ fn test_repeated_write_is_refused() {
         write: Some(write(7, "q", 2)),
         ..Default::default()
     };
-    let mut buf = first.encode_to_vec();
-    buf.extend(second.encode_to_vec());
-    assert_eq!(
-        ClientRequest::decode(&buf[..])
-            .unwrap()
-            .write
-            .unwrap()
-            .packets
-            .len(),
-        3
-    );
-    assert_eq!(decode_request(&buf), Err(RequestError::Repeated));
+    // protobuf would merge the two into one write of three packets.
+    let mut buf = encode(&first);
+    buf.extend(encode(&second));
+    assert_eq!(decode(&buf), Err(RequestError::Repeated));
 }
 
 #[test]
 fn test_repeated_offset_or_id_is_refused() {
     let offset = |raw: u8| Offset {
-        id: Some(Id {
-            raw: Bytes::from(vec![raw]),
-        }),
+        id: Some(Bytes::from(vec![raw])),
         r#type: 0,
+    };
+    // A ReadRequest alone: the request encoded, less its tag and one-byte length.
+    let read_bytes = |read: ReadRequest| {
+        let buf = encode(&ClientRequest {
+            read: Some(read),
+            ..Default::default()
+        });
+        assert!(buf.len() < 130);
+        buf[2..].to_vec()
     };
     let in_read = |inner: Vec<u8>| {
         let mut buf = vec![0x5a, inner.len() as u8];
@@ -183,70 +190,46 @@ fn test_repeated_offset_or_id_is_refused() {
         buf
     };
 
-    let mut two_offsets = read(1, "q", 0, None).encode_to_vec();
+    let mut two_offsets = read_bytes(read(1, "q", 0, None));
     for raw in [1, 2] {
-        two_offsets.extend(
-            ReadRequest {
-                offset: Some(offset(raw)),
-                ..Default::default()
-            }
-            .encode_to_vec(),
-        );
+        two_offsets.extend(read_bytes(ReadRequest {
+            offset: Some(offset(raw)),
+            ..Default::default()
+        }));
     }
-    assert_eq!(
-        decode_request(&in_read(two_offsets)),
-        Err(RequestError::Repeated)
-    );
+    assert_eq!(decode(&in_read(two_offsets)), Err(RequestError::Repeated));
 
-    let mut two_ids = offset(1).encode_to_vec();
-    two_ids.extend(offset(2).encode_to_vec());
-    let mut with_offset = read(1, "q", 0, None).encode_to_vec();
+    // An Offset holding only its id, field 1, for ids [1] and [2].
+    let two_ids = [0x0a, 0x03, 0x0a, 0x01, 1, 0x0a, 0x03, 0x0a, 0x01, 2];
+    let mut with_offset = read_bytes(read(1, "q", 0, None));
     with_offset.extend([0x52, two_ids.len() as u8]);
     with_offset.extend(two_ids);
-    assert_eq!(
-        decode_request(&in_read(with_offset)),
-        Err(RequestError::Repeated)
-    );
+    assert_eq!(decode(&in_read(with_offset)), Err(RequestError::Repeated));
 }
 
 #[test]
-fn test_differs_from_prost() {
-    // setup { version: 1 } then an empty setup: prost merges, the readers would keep the last
+fn test_differs_from_protobuf() {
+    // setup { version: 1 } then an empty setup: prost merged them and kept version 1, the
+    // readers would keep the last
     let twice = [0x0a, 0x02, 0x08, 0x01, 0x0a, 0x00];
-    assert_eq!(
-        ClientRequest::decode(&twice[..])
-            .unwrap()
-            .setup
-            .unwrap()
-            .version,
-        1
-    );
-    assert_eq!(decode_request(&twice), Err(RequestError::Repeated));
+    assert_eq!(decode(&twice), Err(RequestError::Repeated));
 
-    // ping sent as a varint is skipped as an unknown field
+    // ping sent as a varint is skipped as an unknown field; prost refused it
     let ping = [0x10, 0x01];
-    assert!(ClientRequest::decode(&ping[..]).is_err());
-    assert_eq!(decode_request(&ping), Ok(ClientRequest::default()));
+    assert_eq!(decode(&ping), Ok(ClientRequest::default()));
 
-    // accept_encodings packed, then unpacked
+    // accept_encodings packed, then unpacked; prost accepted it
     let mixed = [0x5a, 0x05, 0x22, 0x01, 0x01, 0x20, 0x00];
-    assert!(ClientRequest::decode(&mixed[..]).is_ok());
-    assert_eq!(decode_request(&mixed), Err(RequestError::BadWireType));
+    assert_eq!(decode(&mixed), Err(RequestError::BadWireType));
 
-    // an empty packed block, then an unpacked value
+    // an empty packed block, then an unpacked value; prost accepted it
     let empty_packed = [0x5a, 0x04, 0x22, 0x00, 0x20, 0x01];
-    assert!(ClientRequest::decode(&empty_packed[..]).is_ok());
-    assert_eq!(decode_request(&empty_packed), Err(RequestError::Truncated));
+    assert_eq!(decode(&empty_packed), Err(RequestError::Truncated));
 
-    // a packed block that ends inside a varint
+    // a packed block that ends inside a varint; prost refused it
     let cut_varint = [0x5a, 0x04, 0x22, 0x02, 0x01, 0x80];
-    assert!(ClientRequest::decode(&cut_varint[..]).is_err());
     assert_eq!(
-        decode_request(&cut_varint)
-            .unwrap()
-            .read
-            .unwrap()
-            .accept_encodings,
+        decode(&cut_varint).unwrap().read.unwrap().accept_encodings,
         [1]
     );
 
@@ -255,31 +238,17 @@ fn test_differs_from_prost() {
         0x5a, 0x0e, 0x12, 0x01, 0x71, 0x58, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
         0x02,
     ];
-    assert!(ClientRequest::decode(&wide[..]).is_err());
-    assert_eq!(decode_request(&wide).unwrap().read.unwrap().limit, 0);
+    assert_eq!(decode(&wide).unwrap().read.unwrap().limit, 0);
 
     // a key past 32 bits: prost refuses it, gremlin reads it as field 1, setup
     let wide_key = [0x8a, 0x80, 0x80, 0x80, 0x10, 0x02, 0x08, 0x01];
-    assert!(ClientRequest::decode(&wide_key[..]).is_err());
-    assert_eq!(decode_request(&wide_key).unwrap().setup.unwrap().version, 1);
+    assert_eq!(decode(&wide_key).unwrap().setup.unwrap().version, 1);
 
-    // packed blocks [1], [] and [0]: both read [1, 0] since gremlin.c skips empty blocks
+    // packed blocks [1], [] and [0]: [1, 0] as prost read it, since gremlin.c skips empty blocks
     let gap = [0x5a, 0x08, 0x22, 0x01, 0x01, 0x22, 0x00, 0x22, 0x01, 0x00];
-    assert_eq!(
-        ClientRequest::decode(&gap[..])
-            .unwrap()
-            .read
-            .unwrap()
-            .accept_encodings,
-        [1, 0]
-    );
-    assert_eq!(
-        decode_request(&gap).unwrap().read.unwrap().accept_encodings,
-        [1, 0]
-    );
+    assert_eq!(decode(&gap).unwrap().read.unwrap().accept_encodings, [1, 0]);
 
     // group 95 closed by an end for field 94: prost refuses it, gremlin skips it
     let crossed = [0xfb, 0x05, 0xf4, 0x05];
-    assert!(ClientRequest::decode(&crossed[..]).is_err());
-    assert_eq!(decode_request(&crossed), Ok(ClientRequest::default()));
+    assert_eq!(decode(&crossed), Ok(ClientRequest::default()));
 }
