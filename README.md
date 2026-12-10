@@ -140,8 +140,7 @@ Coming soon. Protocol specification available for implementing additional client
 
 ## 🚀 Quick Start
 
-Build prerequisites: Rust 1.99 or later, a C compiler, and Protocol Buffers'
-`protoc` on `PATH` (`protobuf-compiler` on Debian/Ubuntu). On Windows, use
+Build prerequisites: Rust 1.99 or later and a C compiler. On Windows, use
 Visual Studio C++ Build Tools for MSVC, or a MinGW-w64 toolchain for GNU builds.
 
 ```bash

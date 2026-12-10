@@ -26,7 +26,6 @@ normfs-crypto = { version = "0.5.2", path = "../normfs-crypto" }
 normfs-fs = { version = "0.5.2", path = "../normfs-fs" }
 tokio = { workspace = true }
 bytes = { workspace = true }
-prost = { workspace = true }
 log = { workspace = true }
 libc = "0.2.191"
 url = "2.5.9"
@@ -55,7 +54,6 @@ criterion = { workspace = true, features = ["async_tokio"] }
 fastrand = "2.5.0"
 
 [build-dependencies]
-prost-build = "0.14.6"
 cc = "1.12.0"
 
 [[bench]]
@@ -106,4 +104,8 @@ harness = false
 
 [[bench]]
 name = "listeners_bench"
+harness = false
+
+[[bench]]
+name = "codec_bench"
 harness = false

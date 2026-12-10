@@ -4,7 +4,6 @@
 //! via WebSocket and send/receive NormFS protocol messages.
 
 use log::{debug, error, warn};
-use prost::Message;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -12,7 +11,7 @@ use tokio::sync::mpsc;
 
 use super::command_processor::{CommandProcessor, ResponseSender};
 use crate::{
-    proto::{ClientRequest, ServerResponse},
+    proto::{ClientRequest, EncodeError, Response},
     NormFS,
 };
 
@@ -22,12 +21,9 @@ use hyper_util::rt::TokioIo;
 
 /// How many responses may be queued for one WebSocket client.
 ///
-/// Bounded, and bounded at the same depth as the TCP path. A response holds its
-/// payload, and a payload read from memory holds a pin on the page it was read
-/// from until it is encoded onto the wire. Unbounded, a client that stops
-/// reading accumulates pinned pages until the queue it is reading has no memory
-/// left to append into — the read side deciding how much of the write side's
-/// memory it may hold, which is what back-pressure exists to prevent.
+/// Bounded, and bounded at the same depth as the TCP path. A queued response
+/// is already encoded, so it is a copy of its payload; unbounded, a client
+/// that stops reading would accumulate those copies without limit.
 const RESPONSE_CHANNEL_BUFFER: usize = 10;
 
 /// Pong and close replies the reader owes the peer.
@@ -41,14 +37,18 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// A response on its way to the socket; an encoding failure travels the same
+/// way, so the writer closes the connection on it.
+pub type Encoded = Result<Vec<u8>, EncodeError>;
+
 /// WebSocket implementation of ResponseSender for normfs
 pub struct WebSocketResponseSender {
     client_id: String,
-    response_tx: mpsc::Sender<ServerResponse>,
+    response_tx: mpsc::Sender<Encoded>,
 }
 
 impl WebSocketResponseSender {
-    pub fn new(client_id: String, response_tx: mpsc::Sender<ServerResponse>) -> Self {
+    pub fn new(client_id: String, response_tx: mpsc::Sender<Encoded>) -> Self {
         WebSocketResponseSender {
             client_id,
             response_tx,
@@ -57,11 +57,15 @@ impl WebSocketResponseSender {
 }
 
 impl ResponseSender for WebSocketResponseSender {
-    fn send_response(
-        &self,
-        response: ServerResponse,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
-        Box::pin(async move { self.response_tx.send(response).await.is_ok() })
+    fn send_response<'a>(
+        &'a self,
+        response: Response<'a>,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        let encoded = response.encode();
+        Box::pin(async move {
+            let sent = encoded.is_ok();
+            self.response_tx.send(encoded).await.is_ok() && sent
+        })
     }
 
     fn client_id(&self) -> String {
@@ -82,7 +86,7 @@ pub async fn handle_websocket(
     let mut rx = FragmentCollectorRead::new(rx);
 
     let (normfs_response_tx, mut normfs_response_rx) =
-        mpsc::channel::<ServerResponse>(RESPONSE_CHANNEL_BUFFER);
+        mpsc::channel::<Encoded>(RESPONSE_CHANNEL_BUFFER);
     let (control_tx, mut control_rx) = mpsc::channel::<Frame<'static>>(CONTROL_CHANNEL_BUFFER);
 
     let command_processor = CommandProcessor::new(normfs.clone());
@@ -113,7 +117,7 @@ pub async fn handle_websocket(
             };
 
             match frame.opcode {
-                OpCode::Binary => match ClientRequest::decode(frame.payload.as_ref()) {
+                OpCode::Binary => match ClientRequest::decode(Vec::from(frame.payload).into()) {
                     Ok(request) => {
                         debug!("Received NormFS ClientRequest");
                         command_processor
@@ -137,7 +141,13 @@ pub async fn handle_websocket(
     loop {
         tokio::select! {
             Some(response) = normfs_response_rx.recv() => {
-                let encoded = response.encode_to_vec();
+                let encoded = match response {
+                    Ok(encoded) => encoded,
+                    Err(e) => {
+                        error!("Error encoding normfs response: {}", e);
+                        break;
+                    }
+                };
                 if let Err(e) = tx.write_frame(Frame::binary(encoded.into())).await {
                     error!("Error writing normfs response: {:?}", e);
                     break;

@@ -1,18 +1,14 @@
 use bytes::Bytes;
-use prost::Message;
 
-use super::response::encode_response;
-use crate::proto::{
-    Id, PingRequest, PingResponse, ReadResponse, ServerResponse, SetupResponse, WriteResponse,
-};
+use super::response::ResponseError;
+use crate::proto::model_test::{ReadResponse, ServerResponse, SetupResponse, WriteResponse};
+use crate::proto::{read_response, Encoding, PingRequest, PingResponse, Response};
 
-fn id(n: usize) -> Id {
-    Id {
-        raw: Bytes::from(vec![n as u8; n % 20]),
-    }
+fn id(n: usize) -> Bytes {
+    Bytes::from(vec![n as u8; n % 20])
 }
 
-fn responses() -> Vec<ServerResponse> {
+pub(crate) fn responses() -> Vec<ServerResponse> {
     vec![
         ServerResponse::default(),
         ServerResponse {
@@ -70,11 +66,11 @@ fn responses() -> Vec<ServerResponse> {
             write: Some(WriteResponse {
                 write_id: u64::MAX,
                 result: 0,
-                ids: vec![Id::default(), id(3)],
+                ids: vec![Bytes::new(), id(3)],
             }),
             read: Some(ReadResponse {
                 read_id: 1 << 40,
-                id: Some(Id::default()),
+                id: Some(Bytes::new()),
                 ..Default::default()
             }),
         },
@@ -82,42 +78,39 @@ fn responses() -> Vec<ServerResponse> {
 }
 
 #[test]
-fn test_matches_prost() {
+fn test_headroom_is_left_zeroed_before_the_response() {
     for resp in responses() {
-        let out = encode_response(&resp, 8, u64::MAX).unwrap();
-        assert_eq!(&out[..8], &[0; 8]);
-        assert_eq!(&out[8..], &resp.encode_to_vec()[..]);
+        for part in resp.parts() {
+            let out = part.encode_after(8, u64::MAX).unwrap();
+            assert_eq!(&out[..8], &[0; 8]);
+            assert_eq!(&out[8..], &part.encode().unwrap()[..]);
+        }
     }
 }
 
 #[test]
-fn test_negative_enum_decodes_to_the_same_value() {
-    let resp = ServerResponse {
-        read: Some(ReadResponse {
-            result: -1,
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let out = encode_response(&resp, 0, u64::MAX).unwrap();
-    // sign-extended to ten bytes, as prost writes it
-    assert_eq!(&out[..], &resp.encode_to_vec()[..]);
-    assert_eq!(ServerResponse::decode(&out[..]).unwrap(), resp);
+fn test_a_bare_read_result_is_only_its_result() {
+    let end = Response::read(3, read_response::Result::RrEnd);
+    // read { read_id: 3, result: 2 }
+    assert_eq!(end.encode().unwrap(), [0x5a, 0x04, 0x08, 0x03, 0x10, 0x02]);
+    assert!(end.is_read());
 }
 
 #[test]
 fn test_too_large_is_refused_before_encoding() {
-    let resp = ServerResponse {
-        read: Some(ReadResponse {
-            data: Bytes::from(vec![0; 100]),
-            ..Default::default()
-        }),
-        ..Default::default()
+    let data = [0u8; 100];
+    let resp = Response::Read {
+        read_id: 0,
+        result: read_response::Result::RrEntry,
+        id: None,
+        data: &data,
+        data_source: read_response::DataSource::DsMemory,
+        encoding: Encoding::EncNone,
     };
-    let size = resp.encoded_len();
-    assert_eq!(encode_response(&resp, 0, size as u64).unwrap().len(), size);
+    let size = resp.encode().unwrap().len();
+    assert_eq!(resp.encode_after(0, size as u64).unwrap().len(), size);
     assert_eq!(
-        encode_response(&resp, 0, size as u64 - 1),
-        Err(super::response::ResponseError::TooLarge(size))
+        resp.encode_after(0, size as u64 - 1),
+        Err(ResponseError::TooLarge(size))
     );
 }

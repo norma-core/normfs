@@ -6,7 +6,6 @@ use std::time::Duration;
 use bytes::Bytes;
 use normfs::proto::system::{self as pb, EventType};
 use normfs::{Error, NormFS, NormFsSettings, Persist, QueueSettings, ReadPosition, SYSTEM_QUEUE};
-use prost::Message;
 use tokio::sync::mpsc;
 use uintn::UintN;
 
@@ -45,11 +44,11 @@ async fn wait_for(fs: &NormFS, done: impl Fn(&[pb::Event]) -> bool) -> Vec<pb::E
     panic!("expected events never arrived: {:?}", recorded(fs).await);
 }
 
-fn stored(events: &[pb::Event], queue: &str) -> Vec<pb::File> {
+fn stored<'a>(events: &'a [pb::Event], queue: &str) -> Vec<pb::File<'a>> {
     events
         .iter()
-        .filter(|e| e.r#type() == EventType::EtFileOnDisk && e.queue == queue)
-        .filter_map(|e| e.file.clone())
+        .filter(|e| e.r#type() == EventType::EtFileOnDisk && e.queue() == queue)
+        .filter_map(|e| e.file())
         .collect()
 }
 
@@ -68,28 +67,28 @@ async fn a_stored_file_is_recorded_with_its_entries() {
 
     let events = wait_for(&fs, |events| !stored(events, cam.as_str()).is_empty()).await;
     assert!(events.iter().any(|e| e.r#type() == EventType::EtQueueOpened
-        && e.queue == cam.as_str()
-        && e.queue_state.as_ref().is_some_and(|q| q.store)));
+        && e.queue() == cam.as_str()
+        && e.queue_state().is_some_and(|q| q.store())));
     let file = &stored(&events, cam.as_str())[0];
-    assert_eq!(file.num_entries, 10);
-    let first = &file.first_id.as_ref().unwrap().raw;
+    assert_eq!(file.num_entries(), 10);
+    let first = file.first_id().unwrap();
     assert_eq!(
-        UintN::read_value_from_slice(first, first.len()).unwrap(),
+        UintN::read_value_from_slice(&first, first.len()).unwrap(),
         UintN::zero()
     );
-    assert!(file.raw_bytes > 1000);
-    assert_eq!(file.content_signature.len(), 3309);
+    assert!(file.raw_bytes() > 1000);
+    assert_eq!(file.content_signature().len(), 3309);
     assert_eq!(
         file.signature_type(),
         normfs::proto::system::SignatureType::StMlDsa65
     );
-    assert_eq!(file.authentication_version, 1);
-    assert!(events.iter().all(|e| e.dropped_before == 0));
+    assert_eq!(file.authentication_version(), 1);
+    assert!(events.iter().all(|e| e.dropped_before() == 0));
 
     let on_disk = std::fs::read(cam.to_store_path(dir.path(), &UintN::from(1u64))).unwrap();
-    assert_eq!(file.file_bytes, on_disk.len() as u64);
+    assert_eq!(file.file_bytes(), on_disk.len() as u64);
     let (auth, _) = normfs_store::AnyFileAuthentication::from_bytes(&on_disk).unwrap();
-    assert_eq!(file.content_signature, auth.content_signature());
+    assert_eq!(file.content_signature(), auth.content_signature());
     fs.close().await.unwrap();
 }
 
@@ -150,11 +149,9 @@ async fn the_record_survives_a_restart() {
             .any(|e| e.r#type() == EventType::EtQueueOpened)
     })
     .await;
-    assert!(events
-        .iter()
-        .all(|e| e.stamp.as_ref().is_some_and(|s| s.app_start_id > 0
-            && s.local_stamp_ns > 0
-            && s.monotonic_stamp_ns > 0)));
+    assert!(events.iter().all(|e| e
+        .stamp()
+        .is_some_and(|s| s.app_start_id > 0 && s.local_stamp_ns > 0 && s.monotonic_stamp_ns > 0)));
     fs.close().await.unwrap();
 }
 
@@ -231,17 +228,14 @@ async fn a_follower_dropped_for_a_full_channel_is_recorded() {
         .filter(|e| e.r#type() == EventType::EtFollowerDropped)
         .collect();
     assert_eq!(dropped.len(), 1);
-    assert_eq!(dropped[0].queue, cam.as_str());
-    let first = &dropped[0]
-        .follower_dropped
-        .as_ref()
+    assert_eq!(dropped[0].queue(), cam.as_str());
+    let first = dropped[0]
+        .follower_dropped()
         .unwrap()
-        .first_missed
-        .as_ref()
-        .unwrap()
-        .raw;
+        .first_missed()
+        .unwrap();
     assert_eq!(
-        UintN::read_value_from_slice(first, first.len()).unwrap(),
+        UintN::read_value_from_slice(&first, first.len()).unwrap(),
         UintN::from(1u64)
     );
     fs.close().await.unwrap();

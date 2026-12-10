@@ -15,6 +15,7 @@ set(NORMFS_FS_C "${CMAKE_CURRENT_SOURCE_DIR}/../../normfs-fs/c"
 # The disk monitor walks below the data directory with normfs-fs's walk.
 add_library(normfs_c STATIC src/disk_monitor.c src/disk_monitor_sys.c src/frame.c
     src/conn.c src/net.c src/net_sys.c src/request.c src/response.c src/walk.c
+    src/request_encode.c src/response_decode.c src/event_encode.c src/event_decode.c
     ${NORMFS_FS_C}/src/fs_dir.c ${NORMFS_FS_C}/src/fs_sys.c)
 target_include_directories(normfs_c PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -25,7 +26,8 @@ target_include_directories(normfs_c PUBLIC
 )
 
 # The tests cover the syscall shims, which no prover can discharge, the
-# layout bytes the ACSL only sizes, and gremlin's compiler-builtin varint size.
+# layout bytes the ACSL only sizes, gremlin's compiler-builtin varint size, and
+# the system event encoder, whose generated code carries no contracts.
 enable_testing()
 add_executable(test_disk_monitor tests/test_disk_monitor.c)
 target_link_libraries(test_disk_monitor PRIVATE normfs_c)
@@ -36,6 +38,9 @@ add_test(NAME net COMMAND test_net)
 add_executable(test_gremlin_varint tests/test_gremlin_varint.c)
 target_link_libraries(test_gremlin_varint PRIVATE normfs_c)
 add_test(NAME gremlin_varint COMMAND test_gremlin_varint)
+add_executable(test_event tests/test_event.c)
+target_link_libraries(test_event PRIVATE normfs_c)
+add_test(NAME event COMMAND test_event)
 
 find_program(FRAMAC frama-c)
 if(FRAMAC)
@@ -355,6 +360,232 @@ if(FRAMAC)
             src/response.c
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "WP: normfs TCP server response encoder"
+        VERBATIM
+    )
+
+    # src/request_encode.c and the generated code it reaches, as verify-response
+    # does for the other direction.
+    set(NORMFS_REQUEST_ENCODE_WP_FCTS
+        normfs_Id_tsize_nonneg
+        normfs_Id_tsize_pos
+        normfs_SetupRequest_tsize_nonneg
+        normfs_PingRequest_tsize_nonneg
+        normfs_WriteRequest_packets_mono
+        normfs_WriteRequest_tsize_nonneg
+        normfs_Offset_tsize_nonneg
+        normfs_ReadRequest_accept_encodings_mono
+        normfs_ReadRequest_tsize_nonneg
+        normfs_ClientRequest_tsize_nonneg
+        normfs_Id_cached_size
+        normfs_Id_size
+        normfs_Id_encode_at
+        normfs_Id_encode_raw_at
+        normfs_SetupRequest_cached_size
+        normfs_SetupRequest_size
+        normfs_SetupRequest_encode_at
+        normfs_SetupRequest_encode_version_at
+        normfs_PingRequest_cached_size
+        normfs_PingRequest_size
+        normfs_PingRequest_encode_at
+        normfs_PingRequest_encode_client_timestamp_ns_at
+        normfs_PingRequest_encode_sequence_at
+        normfs_WriteRequest_cached_size
+        normfs_WriteRequest_size
+        normfs_WriteRequest_encode_at
+        normfs_WriteRequest_encode_packets_at
+        normfs_WriteRequest_encode_queue_id_at
+        normfs_WriteRequest_encode_write_id_at
+        normfs_Offset_cached_size
+        normfs_Offset_size
+        normfs_Offset_encode_at
+        normfs_Offset_encode_id_at
+        normfs_Offset_encode_type_at
+        normfs_ReadRequest_cached_size
+        normfs_ReadRequest_size
+        normfs_ReadRequest_encode_at
+        normfs_ReadRequest_encode_accept_encodings_at
+        normfs_ReadRequest_encode_limit_at
+        normfs_ReadRequest_encode_offset_at
+        normfs_ReadRequest_encode_queue_id_at
+        normfs_ReadRequest_encode_read_id_at
+        normfs_ReadRequest_encode_step_at
+        normfs_ClientRequest_size
+        normfs_ClientRequest_encode_at
+        normfs_ClientRequest_encode_ping_at
+        normfs_ClientRequest_encode_read_at
+        normfs_ClientRequest_encode_setup_at
+        normfs_ClientRequest_encode_write_at
+        normfs_request_size
+        normfs_request_encode)
+    string(REPLACE ";" "," NORMFS_REQUEST_ENCODE_WP_FCTS_ARG "${NORMFS_REQUEST_ENCODE_WP_FCTS}")
+
+    add_custom_target(verify-request-encode
+        COMMAND ${FRAMAC}
+            -machdep gcc_x86_64
+            -wp-report-json ${CMAKE_CURRENT_BINARY_DIR}/verify-request-encode.json
+            -wp -wp-rte -wp-timeout 240
+            -wp-split -wp-split-conj
+            -wp-prover alt-ergo,z3
+            -wp-par ${NPROC}
+            -wp-cache none
+            -wp-cache-env
+            -wp-smoke-tests
+            -wp-msg-key shell
+            -kernel-warn-key annot:missing-spec=inactive
+            -wp-warn-key pedantic-assigns=inactive
+            -wp-no-warn-memory-model
+            -cpp-extra-args=-I${CMAKE_CURRENT_SOURCE_DIR}/include\ -I${CMAKE_CURRENT_SOURCE_DIR}/gremlin
+            -wp-fct ${NORMFS_REQUEST_ENCODE_WP_FCTS_ARG}
+            src/request_encode.c
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        COMMENT "WP: normfs TCP client request encoder"
+        VERBATIM
+    )
+
+    # Every function with a body in src/response_decode.c and src/wire_read.h,
+    # and the generated readers they call.
+    set(NORMFS_RESPONSE_DECODE_WP_FCTS
+        normfs_PingRequest_reader_get_client_timestamp_ns
+        normfs_PingRequest_reader_get_sequence
+        normfs_PingRequest_reader_init
+        normfs_PingResponse_reader_get_local_stamp_ns
+        normfs_PingResponse_reader_get_monotonic_stamp_ns
+        normfs_PingResponse_reader_init
+        normfs_ReadResponse_reader_get_data_source
+        normfs_ReadResponse_reader_get_encoding
+        normfs_ReadResponse_reader_get_read_id
+        normfs_ReadResponse_reader_get_result
+        normfs_ReadResponse_reader_init
+        normfs_ServerResponse_reader_init
+        normfs_SetupResponse_reader_get_version
+        normfs_SetupResponse_reader_init
+        normfs_WriteResponse_reader_get_result
+        normfs_WriteResponse_reader_get_write_id
+        normfs_WriteResponse_reader_init
+        normfs_Id_reader_init
+        normfs_wire_span_of
+        normfs_wire_repeats
+        normfs_wire_id
+        normfs_response_decode_setup
+        normfs_response_decode_ping
+        normfs_response_decode_write
+        normfs_response_decode_read
+        normfs_response_decode)
+    string(REPLACE ";" "," NORMFS_RESPONSE_DECODE_WP_FCTS_ARG "${NORMFS_RESPONSE_DECODE_WP_FCTS}")
+
+    add_custom_target(verify-response-decode
+        COMMAND ${FRAMAC}
+            -machdep gcc_x86_64
+            -wp-report-json ${CMAKE_CURRENT_BINARY_DIR}/verify-response-decode.json
+            -wp -wp-rte -wp-timeout 240
+            -wp-split -wp-split-conj
+            -wp-prover alt-ergo,z3
+            -wp-par ${NPROC}
+            -wp-cache none
+            -wp-cache-env
+            -wp-smoke-tests
+            -wp-msg-key shell
+            -kernel-warn-key annot:missing-spec=inactive
+            -wp-warn-key pedantic-assigns=inactive
+            -wp-no-warn-memory-model
+            -cpp-extra-args=-I${CMAKE_CURRENT_SOURCE_DIR}/include\ -I${CMAKE_CURRENT_SOURCE_DIR}/gremlin
+            -wp-fct ${NORMFS_RESPONSE_DECODE_WP_FCTS_ARG}
+            src/response_decode.c
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        COMMENT "WP: normfs TCP server response decoder"
+        VERBATIM
+    )
+
+    # Every function with a body in src/event_decode.c and src/wire_read.h, and
+    # the generated readers they call. src/event_encode.c has no target: its
+    # generated code carries no contracts, and tests/test_event.c checks it.
+    set(NORMFS_EVENT_DECODE_WP_FCTS
+        normfs_Stamp_reader_get_app_start_id
+        normfs_Stamp_reader_get_local_stamp_ns
+        normfs_Stamp_reader_get_monotonic_stamp_ns
+        normfs_Stamp_reader_init
+        normfs_system_DiskCleanupBlocked_reader_get_limit_bytes
+        normfs_system_DiskCleanupBlocked_reader_get_queue_bytes
+        normfs_system_DiskCleanupBlocked_reader_get_reason
+        normfs_system_DiskCleanupBlocked_reader_init
+        normfs_system_DiskFileDeleted_reader_get_bytes
+        normfs_system_DiskFileDeleted_reader_get_in_cloud
+        normfs_system_DiskFileDeleted_reader_get_kind
+        normfs_system_DiskFileDeleted_reader_get_queue_bytes
+        normfs_system_DiskFileDeleted_reader_init
+        normfs_system_Event_reader_get_dropped_before
+        normfs_system_Event_reader_get_type
+        normfs_system_Event_reader_init
+        normfs_system_File_reader_get_authentication_version
+        normfs_system_File_reader_get_compression
+        normfs_system_File_reader_get_encryption
+        normfs_system_File_reader_get_file_bytes
+        normfs_system_File_reader_get_num_entries
+        normfs_system_File_reader_get_raw_bytes
+        normfs_system_File_reader_get_signature_type
+        normfs_system_File_reader_init
+        normfs_system_FollowerDropped_reader_init
+        normfs_system_InCloud_reader_get_upload_ms
+        normfs_system_InCloud_reader_init
+        normfs_system_MemoryWait_reader_get_resumed
+        normfs_system_MemoryWait_reader_get_waiting_ms
+        normfs_system_MemoryWait_reader_get_waits
+        normfs_system_MemoryWait_reader_init
+        normfs_system_QueueState_reader_get_cloud
+        normfs_system_QueueState_reader_get_readonly
+        normfs_system_QueueState_reader_get_store
+        normfs_system_QueueState_reader_get_wal
+        normfs_system_QueueState_reader_init
+        normfs_system_SentUncompressed_reader_get_bytes
+        normfs_system_SentUncompressed_reader_get_entries
+        normfs_system_SentUncompressed_reader_init
+        normfs_system_UploadFailed_reader_get_http_status
+        normfs_system_UploadFailed_reader_get_local_bytes
+        normfs_system_UploadFailed_reader_get_reason
+        normfs_system_UploadFailed_reader_get_remote_bytes
+        normfs_system_UploadFailed_reader_init
+        normfs_Id_reader_init
+        normfs_wire_span_of
+        normfs_wire_repeats
+        normfs_wire_id
+        normfs_event_decode_id
+        normfs_event_decode_stamp
+        normfs_event_decode_file
+        normfs_event_decode_in_cloud
+        normfs_event_decode_upload_failed
+        normfs_event_decode_disk_file_deleted
+        normfs_event_decode_disk_cleanup_blocked
+        normfs_event_decode_memory_wait
+        normfs_event_decode_queue_state
+        normfs_event_decode_sent_uncompressed
+        normfs_event_decode_follower_dropped
+        normfs_event_repeats
+        normfs_event_decode_uploads
+        normfs_event_decode_disk
+        normfs_event_decode_queue
+        normfs_event_decode)
+    string(REPLACE ";" "," NORMFS_EVENT_DECODE_WP_FCTS_ARG "${NORMFS_EVENT_DECODE_WP_FCTS}")
+
+    add_custom_target(verify-event-decode
+        COMMAND ${FRAMAC}
+            -machdep gcc_x86_64
+            -wp-report-json ${CMAKE_CURRENT_BINARY_DIR}/verify-event-decode.json
+            -wp -wp-rte -wp-timeout 240
+            -wp-split -wp-split-conj
+            -wp-prover alt-ergo,z3
+            -wp-par ${NPROC}
+            -wp-cache none
+            -wp-cache-env
+            -wp-smoke-tests
+            -wp-msg-key shell
+            -kernel-warn-key annot:missing-spec=inactive
+            -wp-warn-key pedantic-assigns=inactive
+            -wp-no-warn-memory-model
+            -cpp-extra-args=-I${CMAKE_CURRENT_SOURCE_DIR}/include\ -I${CMAKE_CURRENT_SOURCE_DIR}/gremlin
+            -wp-fct ${NORMFS_EVENT_DECODE_WP_FCTS_ARG}
+            src/event_decode.c
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        COMMENT "WP: normfs system event decoder"
         VERBATIM
     )
 

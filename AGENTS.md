@@ -113,7 +113,9 @@ depends on:
   reachable contradiction and is treated as a failure.
 - C tests exist only for what WP cannot reach — assumed syscall shims, compiler
   intrinsics (the CRC32C hardware path is checked against the proven portable
-  one). Do not add executable tests for something already proved.
+  one), and generated code gremlin.c emits without contracts (the system event
+  encoder, `normfs/c/src/event_encode.c`). Do not add executable tests for
+  something already proved.
 - Proof parallelism is capped per module on purpose. `normfs-wal` holds it at 2
   because the entry codec's quantified byte clauses make Z3 time out under
   load, and a proof that depends on machine load is not a proof.
@@ -187,7 +189,14 @@ make -f verify/Makefile verify-seed          # one module's proof
 make -f verify/Makefile docker-verify        # inside the pinned image
 ```
 
-CI needs `protoc` (`protobuf-compiler`) for the prost build.
+No build step needs `protoc`. The wire messages are encoded and decoded by
+gremlin.c's generated headers in `normfs/c/gremlin/`, checked in. `normfs::proto`
+holds no copy of a message: a decoded one is the `Bytes` it arrived in plus the
+spans the C found, read through accessors, and an encoder takes its fields
+borrowed. Do not add an owned struct per message there; the one set that exists
+is `proto/model_test.rs`, for tests to compare against. After a change to a
+`.proto`, regenerate the headers as `normfs/c/gremlin/README.md` says, then
+update the `#[repr(C)]` mirrors and accessors in `normfs/src/proto/`.
 
 `verify-*` targets work on macOS. `docker-verify` is currently broken under
 Rosetta — use CI or a Linux host for the pinned-image run.

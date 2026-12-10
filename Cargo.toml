@@ -27,7 +27,6 @@ homepage = "https://normacore.dev"
 # Shared dependencies across workspace
 tokio = { version = "1.54.1", features = ["full"] }
 bytes = "1.12.2"
-prost = "0.14.6"
 log = "0.4.35"
 
 # Internal workspace crates

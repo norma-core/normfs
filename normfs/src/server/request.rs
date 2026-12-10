@@ -1,9 +1,8 @@
 use bytes::Bytes;
 use std::os::raw::c_int;
 
-use crate::proto::{
-    ClientRequest, Id, Offset, PingRequest, ReadRequest, SetupRequest, WriteRequest,
-};
+use crate::proto::ffi::CSpan;
+use crate::proto::{Encoding, OffsetType};
 
 const NORMFS_REQUEST_OK: c_int = 0;
 const NORMFS_REQUEST_ERR_TRUNCATED: c_int = 1;
@@ -16,49 +15,7 @@ const NORMFS_REQUEST_ERR_REPEATED: c_int = 6;
 const PACKETS_CAP: usize = 64;
 const ENCODINGS_CAP: usize = 8;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum RequestError {
-    Truncated,
-    Overflow,
-    BadWireType,
-    BadFieldNum,
-    NoSpace,
-    Repeated,
-    InvalidUtf8,
-    SpanOutOfBounds { off: usize, len: usize },
-    UnknownStatus(c_int),
-}
-
-impl std::fmt::Display for RequestError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RequestError::Truncated => write!(f, "Truncated client request"),
-            RequestError::Overflow => write!(f, "Client request varint exceeds u64"),
-            RequestError::BadWireType => write!(f, "Invalid wire type in client request"),
-            RequestError::BadFieldNum => write!(f, "Invalid field number in client request"),
-            RequestError::NoSpace => write!(f, "Client request outgrew its decode buffers"),
-            RequestError::Repeated => {
-                write!(f, "Client request gives a setup, ping, write or read twice")
-            }
-            RequestError::InvalidUtf8 => write!(f, "Queue id is not valid UTF-8"),
-            RequestError::SpanOutOfBounds { off, len } => {
-                write!(f, "Client request field out of bounds: {}+{}", off, len)
-            }
-            RequestError::UnknownStatus(status) => {
-                write!(f, "Unknown client request status: {}", status)
-            }
-        }
-    }
-}
-
-impl std::error::Error for RequestError {}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct CSpan {
-    off: usize,
-    len: usize,
-}
+pub(crate) use crate::proto::DecodeError as RequestError;
 
 // Mirrors struct normfs_request in c/include/normfs/request.h.
 #[repr(C)]
@@ -85,7 +42,6 @@ struct CRequest {
     has_read_offset_id: c_int,
 }
 
-const _: () = assert!(std::mem::size_of::<CSpan>() == 16);
 const _: () = assert!(std::mem::size_of::<CRequest>() == 152);
 
 unsafe extern "C" {
@@ -113,26 +69,116 @@ fn map_status(status: c_int) -> Result<(), RequestError> {
     }
 }
 
-fn slice(buf: &[u8], span: CSpan) -> Result<&[u8], RequestError> {
-    span.off
-        .checked_add(span.len)
-        .and_then(|end| buf.get(span.off..end))
-        .ok_or(RequestError::SpanOutOfBounds {
-            off: span.off,
-            len: span.len,
+/// A request as it arrived: the frame, and where the decoder found each field
+/// in it. Packets and queue ids are read out of the frame, not copied.
+#[derive(Clone, Debug, Default)]
+pub struct ClientRequest {
+    pub setup: Option<SetupRequest>,
+    pub ping: Option<PingRequest>,
+    pub write: Option<WriteRequest>,
+    pub read: Option<ReadRequest>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct SetupRequest {
+    pub version: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct PingRequest {
+    pub sequence: u64,
+    pub client_timestamp_ns: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct WriteRequest {
+    buf: Bytes,
+    write_id: u64,
+    queue_id: CSpan,
+    packets: Vec<CSpan>,
+}
+
+impl WriteRequest {
+    pub fn write_id(&self) -> u64 {
+        self.write_id
+    }
+
+    pub fn queue_id(&self) -> &str {
+        self.queue_id.str(&self.buf)
+    }
+
+    /// Each packet shares the frame it arrived in, which lives as long as any
+    /// of them does.
+    pub fn packets(&self) -> impl ExactSizeIterator<Item = Bytes> + '_ {
+        self.packets.iter().map(|span| span.bytes(&self.buf))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ReadRequest {
+    buf: Bytes,
+    read_id: u64,
+    queue_id: CSpan,
+    step: u64,
+    limit: u64,
+    accept_encodings: Vec<i32>,
+    offset: Option<(Option<CSpan>, i32)>,
+}
+
+/// Where a read starts. `id` is absent when the client left it out, which
+/// reads as zero.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Offset<'a> {
+    pub id: Option<&'a [u8]>,
+    pub r#type: i32,
+}
+
+impl Offset<'_> {
+    /// Absolute for a value the schema does not name.
+    pub fn offset_type(&self) -> OffsetType {
+        OffsetType::try_from(self.r#type).unwrap_or_default()
+    }
+}
+
+impl ReadRequest {
+    pub fn read_id(&self) -> u64 {
+        self.read_id
+    }
+
+    pub fn queue_id(&self) -> &str {
+        self.queue_id.str(&self.buf)
+    }
+
+    pub fn step(&self) -> u64 {
+        self.step
+    }
+
+    pub fn limit(&self) -> u64 {
+        self.limit
+    }
+
+    pub fn accept_encodings(&self) -> &[i32] {
+        &self.accept_encodings
+    }
+
+    pub fn accepts(&self, encoding: Encoding) -> bool {
+        self.accept_encodings.contains(&(encoding as i32))
+    }
+
+    pub fn offset(&self) -> Option<Offset<'_>> {
+        self.offset.map(|(id, r#type)| Offset {
+            id: id.map(|span| span.slice(&self.buf)),
+            r#type,
         })
+    }
 }
 
-fn string(buf: &[u8], span: CSpan) -> Result<String, RequestError> {
-    String::from_utf8(slice(buf, span)?.to_vec()).map_err(|_| RequestError::InvalidUtf8)
-}
-
-/// Decodes a ClientRequest with the gremlin reader; bytes are copied out of buf, as prost does.
-pub(crate) fn decode_request(buf: &[u8]) -> Result<ClientRequest, RequestError> {
+/// Decodes a ClientRequest with the gremlin reader.
+pub(crate) fn decode_request(buf: Bytes) -> Result<ClientRequest, RequestError> {
     let mut req = CRequest::default();
     let mut packets = [CSpan::default(); PACKETS_CAP];
     let mut encodings = [0i32; ENCODINGS_CAP];
-    let mut status = decode(buf, &mut req, &mut packets, &mut encodings);
+    let mut status = decode(&buf, &mut req, &mut packets, &mut encodings);
     if status != NORMFS_REQUEST_ERR_NO_SPACE {
         map_status(status)?;
         return build(buf, &req, &packets, &encodings);
@@ -140,7 +186,7 @@ pub(crate) fn decode_request(buf: &[u8]) -> Result<ClientRequest, RequestError> 
 
     let mut packets = vec![CSpan::default(); req.write_packets.max(PACKETS_CAP)];
     let mut encodings = vec![0i32; req.read_encodings.max(ENCODINGS_CAP)];
-    status = decode(buf, &mut req, &mut packets, &mut encodings);
+    status = decode(&buf, &mut req, &mut packets, &mut encodings);
     map_status(status)?;
     build(buf, &req, &packets, &encodings)
 }
@@ -162,7 +208,7 @@ fn decode(buf: &[u8], req: &mut CRequest, packets: &mut [CSpan], encodings: &mut
 }
 
 fn build(
-    buf: &[u8],
+    buf: Bytes,
     req: &CRequest,
     packets: &[CSpan],
     encodings: &[i32],
@@ -184,11 +230,12 @@ fn build(
     let write = if req.has_write != 0 {
         Some(WriteRequest {
             write_id: req.write_id,
-            queue_id: string(buf, req.write_queue_id)?,
+            queue_id: req.write_queue_id.checked_utf8(&buf)?,
             packets: packets
                 .iter()
-                .map(|&span| slice(buf, span).map(Bytes::copy_from_slice))
+                .map(|span| span.checked(&buf))
                 .collect::<Result<_, _>>()?,
+            buf: buf.clone(),
         })
     } else {
         None
@@ -196,26 +243,22 @@ fn build(
     let read = if req.has_read != 0 {
         let offset = if req.has_read_offset != 0 {
             let id = if req.has_read_offset_id != 0 {
-                Some(Id {
-                    raw: Bytes::copy_from_slice(slice(buf, req.read_offset_id_raw)?),
-                })
+                Some(req.read_offset_id_raw.checked(&buf)?)
             } else {
                 None
             };
-            Some(Offset {
-                id,
-                r#type: req.read_offset_type as i32,
-            })
+            Some((id, req.read_offset_type as i32))
         } else {
             None
         };
         Some(ReadRequest {
             read_id: req.read_id,
-            queue_id: string(buf, req.read_queue_id)?,
+            queue_id: req.read_queue_id.checked_utf8(&buf)?,
             step: req.read_step,
+            limit: req.read_limit,
             accept_encodings: encodings.to_vec(),
             offset,
-            limit: req.read_limit,
+            buf,
         })
     } else {
         None

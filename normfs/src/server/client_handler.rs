@@ -13,8 +13,7 @@ use super::command_processor::{CommandProcessor, ResponseSender};
 use super::frame::{self, FRAME_HEADER_SIZE, FRAME_MAX_PAYLOAD};
 use super::net::{os_error, Conn, SysFd};
 use super::request;
-use super::response;
-use crate::proto::ServerResponse;
+use crate::proto::Response;
 use crate::NormFS;
 
 /// Frames of one class on their way to the socket before a sender waits, as
@@ -118,17 +117,17 @@ impl TcpResponseSender {
 }
 
 impl ResponseSender for TcpResponseSender {
-    fn send_response(
-        &self,
-        response: ServerResponse,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+    fn send_response<'a>(
+        &'a self,
+        response: Response<'a>,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
         Box::pin(async move {
             if self.closed.load(Ordering::Acquire) {
                 return false;
             }
             // Read responses keep one queue so a read's end never overtakes its
             // entries; pongs and write acks go ahead of them.
-            let (slots, class) = if response.read.is_some() {
+            let (slots, class) = if response.is_read() {
                 (&self.reads, READ)
             } else {
                 (&self.replies, REPLY)
@@ -136,18 +135,17 @@ impl ResponseSender for TcpResponseSender {
             let Ok(permit) = slots.clone().acquire_owned().await else {
                 return false;
             };
-            let mut frame =
-                match response::encode_response(&response, FRAME_HEADER_SIZE, FRAME_MAX_PAYLOAD) {
-                    Ok(frame) => frame,
-                    Err(e) => {
-                        error!(
-                            "Cannot encode response (client_addr: {}, error: {})",
-                            self.client_addr, e
-                        );
-                        self.fail();
-                        return false;
-                    }
-                };
+            let mut frame = match response.encode_after(FRAME_HEADER_SIZE, FRAME_MAX_PAYLOAD) {
+                Ok(frame) => frame,
+                Err(e) => {
+                    error!(
+                        "Cannot encode response (client_addr: {}, error: {})",
+                        self.client_addr, e
+                    );
+                    self.fail();
+                    return false;
+                }
+            };
             let size = frame.len() - FRAME_HEADER_SIZE;
             match frame::encode_header(size as u64) {
                 Ok(header) => frame[..FRAME_HEADER_SIZE].copy_from_slice(&header),
@@ -279,7 +277,9 @@ impl ClientHandler {
                 let _ = commands.send(Command::Ack(taken));
                 taken = 0;
             }
-            match request::decode_request(&payload) {
+            let payload_size = payload.len();
+            // The frame becomes the request: its packets are appended as slices of it.
+            match request::decode_request(payload.into()) {
                 Ok(request) => {
                     command_processor
                         .handle_request(request, sender.clone())
@@ -288,9 +288,7 @@ impl ClientHandler {
                 Err(e) => {
                     error!(
                         "Failed to decode client request (client_addr: {}, error: {}, payload_size: {})",
-                        addr,
-                        e,
-                        payload.len()
+                        addr, e, payload_size
                     );
                     // A follow still holding the sender would keep the connection open.
                     sender.fail();

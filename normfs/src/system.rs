@@ -1,10 +1,10 @@
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use normfs_time::Stamp;
 use normfs_types::events::{
     self, EventSink, EvictionBlock, FileFacts, SystemEvent, SystemEvents, UploadFailure,
 };
 use normfs_types::{CompressionType, EncryptionType, QueueId};
-use prost::Message;
+use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,8 +12,13 @@ use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 use uintn::UintN;
 
+use crate::proto::event::{
+    self, CDiskCleanupBlocked, CDiskFileDeleted, CEvent, CFile, CFollowerDropped, CInCloud,
+    CMemoryWait, CQueueState, CSentUncompressed, CStamp, CUploadFailed,
+};
+use crate::proto::ffi::{c_id, CBytes, CId};
 use crate::proto::system as pb;
-use crate::proto::Id;
+use crate::proto::EncodeError;
 use crate::{Persist, Placer, PoolKind, QueueConfig};
 
 /// Where NormFS records its own work, relative to the instance.
@@ -86,16 +91,18 @@ impl SystemQueue {
         self.dropped.fetch_add(n, Ordering::Relaxed);
     }
 
-    /// Takes the drop count into the record. A record that is not written
-    /// gives it back, plus one for itself.
-    fn encode(&self, stamped: Stamped) -> (Bytes, u64) {
+    /// Takes the drop count into the record. A record that is not written,
+    /// or that the encoder refused, gives it back, plus one for itself.
+    fn encode(&self, stamped: Stamped) -> (Option<Bytes>, u64) {
         let dropped_before = self.dropped.swap(0, Ordering::Relaxed);
-        let event = pb::Event {
-            stamp: Some(stamp(stamped.stamp)),
-            dropped_before,
-            ..event(stamped.event)
+        let record = match encode_event(stamped.stamp, dropped_before, &stamped.event) {
+            Ok(record) => Some(Bytes::from(record)),
+            Err(e) => {
+                log::warn!(target: "normfs", "System event not encoded: {}", e);
+                None
+            }
         };
-        (Bytes::from(event.encode_to_vec()), dropped_before)
+        (record, dropped_before)
     }
 }
 
@@ -142,9 +149,13 @@ impl Writer {
         let task = tokio::spawn(async move {
             let write = async |stamped: Stamped| {
                 let (record, dropped_before) = system.encode(stamped);
-                if record.len() > max_record
-                    || placer.append(system.queue(), record).await.is_none()
-                {
+                let written = match record {
+                    Some(record) if record.len() <= max_record => {
+                        placer.append(system.queue(), record).await.is_some()
+                    }
+                    _ => false,
+                };
+                if !written {
                     system.count_dropped(dropped_before + 1);
                 }
             };
@@ -191,33 +202,16 @@ impl Drop for Writer {
     }
 }
 
-fn stamp(s: Stamp) -> crate::proto::Stamp {
-    crate::proto::Stamp {
-        monotonic_stamp_ns: s.monotonic_stamp_ns,
-        local_stamp_ns: s.local_stamp_ns,
-        app_start_id: s.app_start_id,
-    }
-}
-
-fn id(value: &UintN) -> Id {
-    let mut raw = BytesMut::new();
-    value.write_value_to_buffer(&mut raw);
-    Id { raw: raw.freeze() }
-}
-
 fn millis(d: Duration) -> u64 {
     d.as_millis().min(u64::MAX as u128) as u64
 }
 
-fn truncated(mut message: String) -> String {
-    if message.len() > MAX_MESSAGE {
-        let mut end = MAX_MESSAGE;
-        while !message.is_char_boundary(end) {
-            end -= 1;
-        }
-        message.truncate(end);
+fn truncated(message: &str) -> &str {
+    let mut end = message.len().min(MAX_MESSAGE);
+    while !message.is_char_boundary(end) {
+        end -= 1;
     }
-    message
+    &message[..end]
 }
 
 fn compression(c: CompressionType) -> pb::Compression {
@@ -236,33 +230,97 @@ fn encryption(e: EncryptionType) -> pb::Encryption {
     }
 }
 
-fn file(f: FileFacts) -> pb::File {
-    pb::File {
-        file_id: Some(id(&f.file_id)),
-        first_id: Some(id(&f.first_id)),
-        num_entries: f.num_entries.to_u64().unwrap_or(u64::MAX),
-        file_bytes: f.file_bytes,
-        raw_bytes: f.raw_bytes.unwrap_or(0),
-        compression: compression(f.compression) as i32,
-        encryption: encryption(f.encryption) as i32,
-        content_signature: f.content_signature,
-        signature_type: match f.signature_type {
-            normfs_types::SigningKeyType::Ed25519 => pb::SignatureType::StEd25519,
-            normfs_types::SigningKeyType::MlDsa65 => pb::SignatureType::StMlDsa65,
-        } as i32,
-        authentication_version: f.authentication_version,
+/// An id as the encoder takes it, with the bytes it points into.
+struct IdArg {
+    _raw: Bytes,
+    c: CId,
+}
+
+impl IdArg {
+    fn of(value: &UintN) -> Self {
+        let raw = value.value_to_bytes();
+        IdArg {
+            c: c_id(&raw),
+            _raw: raw,
+        }
+    }
+
+    fn ptr(&mut self) -> *const CId {
+        ptr::from_mut(&mut self.c).cast_const()
     }
 }
 
-fn event(event: SystemEvent) -> pb::Event {
+fn opt_ptr(id: &mut Option<IdArg>) -> *const CId {
+    id.as_mut().map_or(ptr::null(), IdArg::ptr)
+}
+
+fn file(f: &FileFacts, file_id: &mut IdArg, first_id: &mut IdArg) -> CFile {
+    CFile {
+        file_id: file_id.ptr(),
+        first_id: first_id.ptr(),
+        num_entries: f.num_entries.to_u64().unwrap_or(u64::MAX),
+        file_bytes: f.file_bytes,
+        raw_bytes: f.raw_bytes.unwrap_or(0),
+        compression: compression(f.compression) as u32,
+        encryption: encryption(f.encryption) as u32,
+        content_signature: CBytes::of(&f.content_signature),
+        signature_type: match f.signature_type {
+            normfs_types::SigningKeyType::Ed25519 => pb::SignatureType::StEd25519,
+            normfs_types::SigningKeyType::MlDsa65 => pb::SignatureType::StMlDsa65,
+        } as u32,
+        authentication_version: f.authentication_version,
+        size: 0,
+    }
+}
+
+/// Fills the generated structs from the event where it lies and encodes
+/// them; only ids are written out first, as the wire carries them as bytes.
+pub(crate) fn encode_event(
+    stamp: Stamp,
+    dropped_before: u64,
+    event: &SystemEvent,
+) -> Result<Vec<u8>, EncodeError> {
     use pb::EventType as T;
-    let mut out = pb::Event {
-        queue: event.queue().to_string(),
-        ..Default::default()
+    let queue = event.queue().to_string();
+    let mut stamp = CStamp {
+        monotonic_stamp_ns: stamp.monotonic_stamp_ns,
+        local_stamp_ns: stamp.local_stamp_ns,
+        app_start_id: stamp.app_start_id,
+        size: 0,
     };
+    let mut m = CEvent {
+        stamp: ptr::from_mut(&mut stamp).cast_const(),
+        r#type: 0,
+        dropped_before,
+        queue: CBytes::of(queue.as_bytes()),
+        file: ptr::null(),
+        in_cloud: ptr::null(),
+        upload_failed: ptr::null(),
+        disk_file_deleted: ptr::null(),
+        disk_cleanup_blocked: ptr::null(),
+        memory_wait: ptr::null(),
+        queue_state: ptr::null(),
+        sent_uncompressed: ptr::null(),
+        follower_dropped: ptr::null(),
+        size: 0,
+    };
+    // Declared here so that what m points to outlives the match that fills it.
+    let (mut id_a, mut id_b, mut id_c): (IdArg, IdArg, IdArg);
+    let mut id_opt: Option<IdArg>;
+    let mut c_file: CFile;
+    let mut c_in_cloud: CInCloud;
+    let mut c_failed: CUploadFailed;
+    let mut c_deleted: CDiskFileDeleted;
+    let mut c_blocked: CDiskCleanupBlocked;
+    let mut c_wait: CMemoryWait;
+    let mut c_state: CQueueState;
+    let mut c_sent: CSentUncompressed;
+    let mut c_dropped: CFollowerDropped;
     let kind = match event {
         SystemEvent::FileStored(f) => {
-            out.file = Some(file(f));
+            (id_a, id_b) = (IdArg::of(&f.file_id), IdArg::of(&f.first_id));
+            c_file = file(f, &mut id_a, &mut id_b);
+            m.file = ptr::from_mut(&mut c_file).cast_const();
             T::EtFileOnDisk
         }
         SystemEvent::FileLanded {
@@ -271,12 +329,17 @@ fn event(event: SystemEvent) -> pb::Event {
             took,
             landed_through,
         } => {
-            out.file = Some(file(f));
-            out.in_cloud = Some(pb::InCloud {
-                key,
-                upload_ms: millis(took),
-                in_cloud_through: Some(id(&landed_through)),
-            });
+            (id_a, id_b) = (IdArg::of(&f.file_id), IdArg::of(&f.first_id));
+            c_file = file(f, &mut id_a, &mut id_b);
+            id_c = IdArg::of(landed_through);
+            c_in_cloud = CInCloud {
+                key: CBytes::of(key.as_bytes()),
+                upload_ms: millis(*took),
+                in_cloud_through: id_c.ptr(),
+                size: 0,
+            };
+            m.file = ptr::from_mut(&mut c_file).cast_const();
+            m.in_cloud = ptr::from_mut(&mut c_in_cloud).cast_const();
             T::EtFileInCloud
         }
         SystemEvent::UploadFailed {
@@ -285,27 +348,32 @@ fn event(event: SystemEvent) -> pb::Event {
             message,
             ..
         } => {
-            let mut failed = pb::UploadFailed {
-                file_id: Some(id(&file_id)),
-                error: truncated(message),
-                ..Default::default()
+            id_a = IdArg::of(file_id);
+            c_failed = CUploadFailed {
+                file_id: id_a.ptr(),
+                reason: 0,
+                http_status: 0,
+                local_bytes: 0,
+                remote_bytes: 0,
+                error: CBytes::of(truncated(message).as_bytes()),
+                size: 0,
             };
-            let reason = match failure {
+            let reason = match *failure {
                 UploadFailure::Network => pb::UploadFailure::UfNetwork,
                 UploadFailure::Status(status) => {
-                    failed.http_status = u32::from(status);
+                    c_failed.http_status = u32::from(status);
                     pb::UploadFailure::UfHttpStatus
                 }
                 UploadFailure::Missing => pb::UploadFailure::UfMissing,
                 UploadFailure::SizeMismatch { local, remote } => {
-                    failed.local_bytes = local;
-                    failed.remote_bytes = remote;
+                    c_failed.local_bytes = local;
+                    c_failed.remote_bytes = remote;
                     pb::UploadFailure::UfSizeMismatch
                 }
                 UploadFailure::LocalRead => pb::UploadFailure::UfLocalRead,
             };
-            failed.reason = reason as i32;
-            out.upload_failed = Some(failed);
+            c_failed.reason = reason as u32;
+            m.upload_failed = ptr::from_mut(&mut c_failed).cast_const();
             T::EtCloudUploadFailed
         }
         SystemEvent::FileEvicted {
@@ -316,16 +384,19 @@ fn event(event: SystemEvent) -> pb::Event {
             in_cloud,
             ..
         } => {
-            out.disk_file_deleted = Some(pb::DiskFileDeleted {
+            id_a = IdArg::of(file_id);
+            c_deleted = CDiskFileDeleted {
                 kind: match kind {
                     events::FileKind::Wal => pb::FileKind::FkWal,
                     events::FileKind::Store => pb::FileKind::FkStore,
-                } as i32,
-                file_id: Some(id(&file_id)),
-                bytes: file_bytes,
-                in_cloud,
-                queue_bytes,
-            });
+                } as u32,
+                file_id: id_a.ptr(),
+                bytes: *file_bytes,
+                in_cloud: *in_cloud,
+                queue_bytes: *queue_bytes,
+                size: 0,
+            };
+            m.disk_file_deleted = ptr::from_mut(&mut c_deleted).cast_const();
             T::EtDiskFileDeleted
         }
         SystemEvent::EvictionBlocked {
@@ -335,16 +406,19 @@ fn event(event: SystemEvent) -> pb::Event {
             limit_bytes,
             ..
         } => {
-            out.disk_cleanup_blocked = Some(pb::DiskCleanupBlocked {
+            id_opt = held_at.as_ref().map(IdArg::of);
+            c_blocked = CDiskCleanupBlocked {
                 reason: match reason {
                     EvictionBlock::NotOffloaded => pb::CleanupBlock::CbNotInCloud,
                     EvictionBlock::DeleteFailed => pb::CleanupBlock::CbDeleteFailed,
                     EvictionBlock::NothingFound => pb::CleanupBlock::CbNothingToFind,
-                } as i32,
-                held_at: held_at.as_ref().map(id),
-                queue_bytes,
-                limit_bytes,
-            });
+                } as u32,
+                held_at: opt_ptr(&mut id_opt),
+                queue_bytes: *queue_bytes,
+                limit_bytes: *limit_bytes,
+                size: 0,
+            };
+            m.disk_cleanup_blocked = ptr::from_mut(&mut c_blocked).cast_const();
             T::EtDiskCleanupBlocked
         }
         SystemEvent::PoolStalled {
@@ -353,11 +427,13 @@ fn event(event: SystemEvent) -> pb::Event {
             resumed,
             ..
         } => {
-            out.memory_wait = Some(pb::MemoryWait {
-                waits,
-                waiting_ms: millis(stalled_for),
-                resumed,
-            });
+            c_wait = CMemoryWait {
+                waits: *waits,
+                waiting_ms: millis(*stalled_for),
+                resumed: *resumed,
+                size: 0,
+            };
+            m.memory_wait = ptr::from_mut(&mut c_wait).cast_const();
             T::EtQueueWaitingForMemory
         }
         SystemEvent::QueueStarted {
@@ -368,35 +444,55 @@ fn event(event: SystemEvent) -> pb::Event {
             last_id,
             ..
         } => {
-            out.queue_state = Some(pb::QueueState {
-                last_id: last_id.as_ref().map(id),
-                readonly,
-                wal,
-                store,
-                cloud,
-            });
+            id_opt = last_id.as_ref().map(IdArg::of);
+            c_state = CQueueState {
+                last_id: opt_ptr(&mut id_opt),
+                readonly: *readonly,
+                wal: *wal,
+                store: *store,
+                cloud: *cloud,
+                size: 0,
+            };
+            m.queue_state = ptr::from_mut(&mut c_state).cast_const();
             T::EtQueueOpened
         }
         SystemEvent::QueueClosed { last_id, .. } => {
-            out.queue_state = Some(pb::QueueState {
-                last_id: last_id.as_ref().map(id),
-                ..Default::default()
-            });
+            id_opt = last_id.as_ref().map(IdArg::of);
+            c_state = CQueueState {
+                last_id: opt_ptr(&mut id_opt),
+                readonly: false,
+                wal: false,
+                store: false,
+                cloud: false,
+                size: 0,
+            };
+            m.queue_state = ptr::from_mut(&mut c_state).cast_const();
             T::EtQueueClosed
         }
         SystemEvent::SentUncompressed { entries, bytes, .. } => {
-            out.sent_uncompressed = Some(pb::SentUncompressed { entries, bytes });
+            c_sent = CSentUncompressed {
+                entries: *entries,
+                bytes: *bytes,
+                size: 0,
+            };
+            m.sent_uncompressed = ptr::from_mut(&mut c_sent).cast_const();
             T::EtSentUncompressed
         }
         SystemEvent::FollowerDropped { first_missed, .. } => {
-            out.follower_dropped = Some(pb::FollowerDropped {
-                first_missed: Some(id(&first_missed)),
-            });
+            id_a = IdArg::of(first_missed);
+            c_dropped = CFollowerDropped {
+                first_missed: id_a.ptr(),
+                size: 0,
+            };
+            m.follower_dropped = ptr::from_mut(&mut c_dropped).cast_const();
             T::EtFollowerDropped
         }
     };
-    out.r#type = kind as i32;
-    out
+    m.r#type = kind as u32;
+    // SAFETY: m, the stamp and queue it points to, and the part the match linked with its ids
+    // and bytes are locals of this function or borrowed from event, and live until it
+    // returns; every pointer comes from a mutable borrow.
+    unsafe { event::encode(ptr::from_mut(&mut m).cast_const()) }
 }
 
 #[cfg(test)]
