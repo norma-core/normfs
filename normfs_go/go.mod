@@ -7,4 +7,4 @@ require (
 	github.com/norma-core/norma-core/shared/gremlin_go v0.0.0-20260213171720-ca7c2eed0f31
 )
 
-require github.com/klauspost/compress v1.18.0
+require github.com/klauspost/compress v1.20.5
