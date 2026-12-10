@@ -11,8 +11,8 @@ description = "Cryptographic primitives for NormFS (AES-256-GCM encryption, Ed25
 
 [dependencies]
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["alloc", "aws-lc-sys"] }
-normfs-types = { version = "0.5.1", path = "../normfs-types" }
-uintn = { version = "0.5.1", path = "../uintn-rs" }
+normfs-types = { version = "0.5.2", path = "../normfs-types" }
+uintn = { version = "0.5.2", path = "../uintn-rs" }
 bytes = "1.12.2"
 rand_chacha = { version = "0.10.0", default-features = false }
 rand_core = { version = "0.10.1", default-features = false }
