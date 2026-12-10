@@ -36,6 +36,7 @@ async fn serve(fs: Arc<NormFS>) -> SocketAddr {
                 Ok::<_, std::convert::Infallible>(response)
             }
         });
+        let stream = tokio::io::BufWriter::new(stream);
         let _ = http1::Builder::new()
             .serve_connection(TokioIo::new(stream), service)
             .with_upgrades()
@@ -108,6 +109,19 @@ async fn read_response(stream: &mut TcpStream) -> ServerResponse {
     let (opcode, payload) = read_frame(stream).await;
     assert_eq!(opcode, 0x2);
     ServerResponse::decode(payload.as_slice()).unwrap()
+}
+
+#[tokio::test]
+async fn a_lone_reply_reaches_the_client_without_further_traffic() {
+    let temp_dir = TempDir::new().unwrap();
+    let fs = memory_fs(&temp_dir, QueueSettings::default()).await;
+    let mut stream = connect(serve(fs).await).await;
+
+    stream.write_all(&ping_frame(7)).await.unwrap();
+    let response = tokio::time::timeout(Duration::from_secs(2), read_response(&mut stream))
+        .await
+        .expect("the reply stayed in the server's write buffer");
+    assert_eq!(response.ping.unwrap().request.unwrap().sequence, 7);
 }
 
 #[tokio::test]

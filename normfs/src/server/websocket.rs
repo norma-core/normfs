@@ -142,12 +142,22 @@ pub async fn handle_websocket(
                     error!("Error writing normfs response: {:?}", e);
                     break;
                 }
+                if normfs_response_rx.is_empty() {
+                    if let Err(e) = tx.flush().await {
+                        error!("Error flushing normfs response: {:?}", e);
+                        break;
+                    }
+                }
             }
             control = control_rx.recv() => {
                 let Some(frame) = control else { break };
                 let close = frame.opcode == OpCode::Close;
                 if let Err(e) = tx.write_frame(frame).await {
                     error!("Error writing control frame: {:?}", e);
+                    break;
+                }
+                if let Err(e) = tx.flush().await {
+                    error!("Error flushing control frame: {:?}", e);
                     break;
                 }
                 if close {
