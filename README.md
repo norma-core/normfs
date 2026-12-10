@@ -408,7 +408,7 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.5.2** — Active development, API may change before 1.0. The `dev` branch
+**v0.6.0** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
 
 Version 0.5.0 adds Bearer-authenticated cloud storage, live offload destination
