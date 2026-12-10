@@ -1,0 +1,66 @@
+version: 2
+
+# Read from the default branch only: an edit here takes effect once it
+# reaches main, whichever branch the pull requests target.
+updates:
+  # One lockfile, at the workspace root.
+  - package-ecosystem: "cargo"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 14
+      semver-major-days: 30
+    commit-message:
+      prefix: "deps"
+      include: "scope"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # The modules go.work lists.
+  - package-ecosystem: "gomod"
+    directories:
+      - "/normfs_go"
+      - "/normfs_go/bench"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 14
+      semver-major-days: 30
+    commit-message:
+      prefix: "deps"
+      include: "scope"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Keeps the commit pins and the version comment beside each in step.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+      timezone: "Europe/Madrid"
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 14
+      semver-major-days: 30
+    commit-message:
+      prefix: "deps"
+      include: "scope"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
