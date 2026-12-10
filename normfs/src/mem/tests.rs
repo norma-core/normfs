@@ -2,7 +2,10 @@ use super::MemStore;
 use crate::config::PoolKind;
 use bytes::Bytes;
 use normfs_types::{QueueId, QueueIdResolver};
+use std::future::{poll_fn, Future};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 use tokio::sync::mpsc;
 use uintn::UintN;
 
@@ -18,6 +21,13 @@ const TEST_PAGE_SIZE: usize = 256 * 1024;
 fn mem_store(max_memory_usage: usize) -> MemStore {
     MemStore::with_pools(max_memory_usage, TEST_PAGE_SIZE, 64 * 1024, 1024)
         .expect("test budget holds a queue's floor")
+}
+
+/// One poll of a start the test cancels by dropping it. Spawned instead, the
+/// start can run through several awaits between two looks from the test, and
+/// finish before the abort lands.
+async fn poll_once<F: Future>(mut fut: Pin<&mut F>) -> Poll<F::Output> {
+    poll_fn(|cx| Poll::Ready(fut.as_mut().poll(cx))).await
 }
 
 fn create_test_data(count: usize) -> Vec<Bytes> {
@@ -1414,12 +1424,10 @@ async fn a_start_cancelled_while_opening_appends_is_finished_on_retry() {
         .unwrap(),
     );
     let queue = fs.resolve("cancelled");
-    let start = tokio::spawn({
-        let (fs, queue) = (fs.clone(), queue.clone());
-        async move { fs.ensure_queue_exists_for_write(&queue).await }
-    });
+    let mut start = Box::pin(fs.ensure_queue_exists_for_write(&queue));
     // Taken as soon as the queue is in memory, so the start parks opening appends.
     let q = loop {
+        assert!(poll_once(start.as_mut()).await.is_pending());
         let q = fs.mem.queues.read().unwrap().get(&queue).cloned();
         match q {
             Some(q) => break q,
@@ -1428,10 +1436,10 @@ async fn a_start_cancelled_while_opening_appends_is_finished_on_retry() {
     };
     let gate = q.append_gate.lock().await;
     while !fs.wal.has_writer(&queue).await {
+        assert!(poll_once(start.as_mut()).await.is_pending());
         tokio::task::yield_now().await;
     }
-    start.abort();
-    assert!(start.await.unwrap_err().is_cancelled());
+    drop(start);
     drop(gate);
 
     fs.ensure_queue_exists_for_write(&queue).await.unwrap();
@@ -1451,15 +1459,12 @@ async fn a_read_does_not_open_appends_for_a_write_start_cancelled_before_its_wri
         .unwrap(),
     );
     let queue = fs.resolve("writerless");
-    let start = tokio::spawn({
-        let (fs, queue) = (fs.clone(), queue.clone());
-        async move { fs.ensure_queue_exists_for_write(&queue).await }
-    });
+    let mut start = Box::pin(fs.ensure_queue_exists_for_write(&queue));
     while fs.mem.get_last_id(&queue).is_none() {
+        assert!(poll_once(start.as_mut()).await.is_pending());
         tokio::task::yield_now().await;
     }
-    start.abort();
-    assert!(start.await.unwrap_err().is_cancelled());
+    drop(start);
     assert!(!fs.wal.has_writer(&queue).await);
 
     fs.ensure_queue_exists_for_read(&queue).await.unwrap();

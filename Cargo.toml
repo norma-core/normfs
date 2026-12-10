@@ -15,7 +15,7 @@ members = [
 exclude = ["normfs_go", "go.work", "go.work.sum"]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Norma Core Team"]
@@ -31,15 +31,15 @@ prost = "0.14.6"
 log = "0.4.35"
 
 # Internal workspace crates
-uintn = { version = "0.5.1", path = "uintn-rs" }
-normfs-types = { version = "0.5.1", path = "normfs-types" }
-normfs-time = { version = "0.5.1", path = "normfs-time" }
-normfs-wal = { version = "0.5.1", path = "normfs-wal" }
-normfs-store = { version = "0.5.1", path = "normfs-store" }
-normfs-cloud = { version = "0.5.1", path = "normfs-cloud" }
-normfs-crypto = { version = "0.5.1", path = "normfs-crypto" }
-normfs-fs = { version = "0.5.1", path = "normfs-fs" }
-normfs = { version = "0.5.1", path = "normfs" }
+uintn = { version = "0.5.2", path = "uintn-rs" }
+normfs-types = { version = "0.5.2", path = "normfs-types" }
+normfs-time = { version = "0.5.2", path = "normfs-time" }
+normfs-wal = { version = "0.5.2", path = "normfs-wal" }
+normfs-store = { version = "0.5.2", path = "normfs-store" }
+normfs-cloud = { version = "0.5.2", path = "normfs-cloud" }
+normfs-crypto = { version = "0.5.2", path = "normfs-crypto" }
+normfs-fs = { version = "0.5.2", path = "normfs-fs" }
+normfs = { version = "0.5.2", path = "normfs" }
 
 # Dev dependencies
 tempfile = "3.27.0"
