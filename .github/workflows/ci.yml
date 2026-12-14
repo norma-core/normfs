@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # rust-toolchain has branches for unreleased compilers. Keep the workspace
+  # minimum separate from the action revision that Dependabot updates.
+  RUST_MSRV: 1.99.0
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
@@ -26,8 +31,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: ${{ env.RUST_MSRV }}
           components: rustfmt
 
       # --check exits 1 when a file would change; anything else is a real error.
@@ -63,8 +69,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: ${{ env.RUST_MSRV }}
           components: clippy
 
       - name: Cache cargo
@@ -111,7 +118,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@1.99.0
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUST_MSRV }}
 
       # Built from source at a pinned version (crates.io verifies the sources).
       # The binary is cached by version, so this only builds once per cache.
@@ -178,7 +187,9 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUST_MSRV }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: linux-arm64
@@ -190,7 +201,9 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUST_MSRV }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos
