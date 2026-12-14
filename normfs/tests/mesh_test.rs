@@ -162,20 +162,17 @@ async fn embedded_endpoint_allows_a_new_peer_then_restricts_it_on_restart() {
         let fs = common::memory_fs(&dir, QueueSettings::all_active()).await;
         let local = LOCAL.parse().unwrap();
         let mut previous = None;
-        let (mut client_addr, mut host_addr) = (local, local);
         for restricted in [false, true] {
-            let cfg = MeshServiceConfig::new(dir.path().join("client"), client_addr);
+            let cfg = MeshServiceConfig::new(dir.path().join("client"), local);
             let (client, events, worker) = MeshService::start(cfg).await.unwrap();
             let (dialer, _) = MeshStreamMux::new(client.clone(), events);
-            client_addr = client.local_addr();
-            let mut cfg = MeshConfig::new(host_addr);
+            let mut cfg = MeshConfig::new(local);
             cfg.self_relay = Some(local);
             if restricted {
                 cfg.access = MeshAccess::Only(vec![ncmesh::NodeId([9; 48])]);
             }
             let host = cfg.bind(fs.clone()).await.unwrap();
             let handle = host.mux().handle();
-            host_addr = handle.local_addr();
             let id = handle.local_node_id();
             let address = MeshAddress::new(id).with_direct_addrs([handle.local_addr()]);
             assert_ne!(host.relay_addr().unwrap().unwrap(), handle.local_addr());

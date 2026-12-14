@@ -254,6 +254,10 @@ identity from the data directory's `.crypto_seed` and stores peer state in
 - Without `--mesh-listen`, the server starts only TCP. With it, TCP also
   listens on `--addr` (default `0.0.0.0:8888`) unless you pass `--mesh-only`.
   The mesh access list does not protect the regular TCP listener.
+- Use `--mesh-listen 0.0.0.0:0` to let the OS choose the UDP port. Direct
+  traffic and UDP relay traffic share this socket. If both peers restart on
+  new ports, supply a fresh reachable address to either peer or configure a
+  shared relay for discovery. A NAT may assign a different external port.
 - No relay is configured by default. Repeat `--mesh-relay HOST:PORT` for UDP
   or `--mesh-tcp-relay HOST:PORT` for TCP fallback. Names resolve at startup.
   Configure a common relay on the client for discovery when direct UDP is
@@ -275,6 +279,7 @@ use normfs::server::mesh::{MeshAccess, MeshConfig, NodeId};
 let mut config = MeshConfig::new("0.0.0.0:47621".parse()?);
 config.access = MeshAccess::Only(vec![NodeId::from_b64url_or_hex(client_id)?]);
 let endpoint = config.bind(fs.clone()).await?;
+let bound_addr = endpoint.mux().handle().local_addr();
 let task = tokio::spawn(endpoint.run());
 ```
 
