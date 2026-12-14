@@ -14,11 +14,22 @@ contracts: with ten optional parts in one function the provers do not settle
 its postcondition in their time limit. The same test and
 `normfs/src/proto/event_test.rs`, which decodes what prost wrote, check it.
 
-Regenerate after a change to either `.proto`, both in one run so their logic
-names stay apart:
+With `SetupResponse.mesh_peer_id`, the generator rates `ServerResponse` at
+weight 22 and cost 462. The defaults (21 and 420) silently omit its encoder
+contracts. Build the generator from a temporary copy of the pinned commit
+with those two limits raised. From the NormFS root, with `GREMLIN_C` pointing
+to a gremlin.c checkout, regenerate both headers together so their logic
+names stay apart.
 
 ```sh
-gremlinc-gen -R normfs/proto -o normfs/c/gremlin normfs.proto normfs_system.proto
+tmp=$(mktemp -d)
+git -C "$GREMLIN_C" archive 882ff43 | tar -x -C "$tmp"
+sed -i.bak -e '/^#define WEIGHT_MAX/s/21$/22/' -e '/^#define COST_MAX/s/420$/462/' \
+    "$tmp/gremlinc/src/emit_encode_spec.c"
+cmake -S "$tmp" -B "$tmp/build"
+cmake --build "$tmp/build" --target gremlinc-gen
+"$tmp/build/gremlinc-gen/gremlinc-gen" -R normfs/proto -o normfs/c/gremlin \
+    normfs.proto normfs_system.proto
 ```
 
 Two of the proofs over these headers run on a workstation, not in CI:

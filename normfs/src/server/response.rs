@@ -18,6 +18,7 @@ struct CSetupResponse {
     version: u64,
     instance_id_bytes: CBytes,
     instance_id: CBytes,
+    mesh_peer_id: CBytes,
     size: usize,
 }
 
@@ -65,7 +66,7 @@ struct CServerResponse {
     size: usize,
 }
 
-const _: () = assert!(std::mem::size_of::<CSetupResponse>() == 48);
+const _: () = assert!(std::mem::size_of::<CSetupResponse>() == 64);
 const _: () = assert!(std::mem::size_of::<CPingRequest>() == 24);
 const _: () = assert!(std::mem::size_of::<CPingResponse>() == 32);
 const _: () = assert!(std::mem::size_of::<CWriteResponse>() == 40);
@@ -85,6 +86,7 @@ pub enum Response<'a> {
         version: u64,
         instance_id_bytes: &'a [u8],
         instance_id: &'a str,
+        mesh_peer_id: &'a [u8],
     },
     Ping {
         local_stamp_ns: u64,
@@ -141,11 +143,13 @@ impl Response<'_> {
                 version,
                 instance_id_bytes,
                 instance_id,
+                mesh_peer_id,
             } => {
                 setup = Some(CSetupResponse {
                     version,
                     instance_id_bytes: CBytes::of(instance_id_bytes),
                     instance_id: CBytes::of(instance_id.as_bytes()),
+                    mesh_peer_id: CBytes::of(mesh_peer_id),
                     size: 0,
                 });
             }

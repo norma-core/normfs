@@ -45,9 +45,12 @@ message SetupRequest {
 }
 
 message SetupResponse {
-    uint64 version = 1;
+    uint64 version           = 1;
     bytes  instance_id_bytes = 2;
-    string instance_id = 3;
+    string instance_id       = 3;
+
+    // Server's 48-byte ncmesh NodeId. This identifies the peer even when its UDP address changes.
+    bytes mesh_peer_id = 4;
 }
 
 message PingRequest {

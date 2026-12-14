@@ -10,6 +10,7 @@ struct normfs_response_setup {
 	uint64_t version;
 	struct normfs_wire_span instance_id_bytes;
 	struct normfs_wire_span instance_id;
+	struct normfs_wire_span mesh_peer_id;
 	int present;
 };
 

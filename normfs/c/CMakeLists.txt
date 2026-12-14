@@ -303,6 +303,7 @@ if(FRAMAC)
         normfs_SetupResponse_encode_at
         normfs_SetupResponse_encode_instance_id_at
         normfs_SetupResponse_encode_instance_id_bytes_at
+        normfs_SetupResponse_encode_mesh_peer_id_at
         normfs_SetupResponse_encode_version_at
         normfs_PingRequest_cached_size
         normfs_PingRequest_size

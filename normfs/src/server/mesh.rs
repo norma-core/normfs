@@ -29,6 +29,7 @@ pub enum MeshAccess {
 /// A listener on PORT_NORMFS. The caller retains the mux and its other services.
 pub struct MeshServer {
     listener: MeshStreamListener,
+    local_id: NodeId,
     normfs: Arc<NormFS>,
     access: MeshAccess,
 }
@@ -45,6 +46,7 @@ impl MeshServer {
         }
         Ok(Self {
             listener,
+            local_id: mux.handle().local_node_id(),
             normfs,
             access,
         })
@@ -62,9 +64,9 @@ impl MeshServer {
                     if matches!(&self.access, MeshAccess::Only(ids) if !ids.contains(&peer)) {
                         continue;
                     }
-                    let fs = self.normfs.clone();
+                    let processor = CommandProcessor::with_mesh_peer_id(self.normfs.clone(), self.local_id);
                     connections.spawn(async move {
-                        if let Err(e) = serve(stream, fs).await {
+                        if let Err(e) = serve(stream, processor).await {
                             log::debug!("NormFS mesh stream closed: {e}");
                         }
                     });
@@ -106,13 +108,12 @@ impl ResponseSender for Sender {
     }
 }
 
-async fn serve(stream: MeshStream, fs: Arc<NormFS>) -> io::Result<()> {
+async fn serve(stream: MeshStream, processor: CommandProcessor) -> io::Result<()> {
     let (responses, mut outgoing) = mpsc::channel(10);
     let sender = Arc::new(Sender {
         peer: stream.peer_id(),
         responses,
     });
-    let processor = CommandProcessor::new(fs);
     let (mut reader, mut writer) = tokio::io::split(stream);
 
     // Poll both loops through the entire connection. Cancelling a read for every

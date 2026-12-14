@@ -51,7 +51,9 @@ async fn exchange(relay: Option<SocketAddr>) {
     let (dialer, _) = MeshStreamMux::new(client.clone(), events);
     let allowed = [client.local_node_id()];
     let mut cfg = endpoint(".mesh");
-    cfg.root_seed_dir = Some(dir.path().to_owned());
+    if relay.is_none() {
+        cfg.root_seed_dir = Some(dir.path().to_owned());
+    }
     cfg.allowed_peer_ids.extend(allowed);
     let (host, events, host_task) = MeshService::start(cfg).await.unwrap();
     let (mux, _) = MeshStreamMux::new(host.clone(), events);
@@ -76,6 +78,14 @@ async fn exchange(relay: Option<SocketAddr>) {
     }
 
     let mut stream = dialer.connect(id, PORT_NORMFS).await.unwrap();
+    // The relayed case uses a shared mux with its own seed.
+    assert_eq!(id == fs.get_mesh_peer_id(), relay.is_none());
+    send(&mut stream, Request::Setup { version: 1 }).await;
+    let response = recv(&mut stream).await;
+    let setup = response.setup().unwrap();
+    assert_eq!(setup.mesh_peer_id().as_ref(), stream.peer_id().as_bytes());
+    assert_eq!(setup.instance_id_bytes(), fs.get_instance_id_bytes());
+
     let payload = Bytes::from(vec![0xa5; 160 * 1024]);
     send(
         &mut stream,
@@ -174,6 +184,7 @@ async fn embedded_endpoint_allows_a_new_peer_then_restricts_it_on_restart() {
             let host = cfg.bind(fs.clone()).await.unwrap();
             let handle = host.mux().handle();
             let id = handle.local_node_id();
+            assert_eq!(id, fs.get_mesh_peer_id());
             let address = MeshAddress::new(id).with_direct_addrs([handle.local_addr()]);
             assert_ne!(host.relay_addr().unwrap().unwrap(), handle.local_addr());
             let (stop, done) = tokio::sync::oneshot::channel();

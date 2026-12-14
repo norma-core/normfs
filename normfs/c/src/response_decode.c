@@ -4,15 +4,16 @@
 /* proto/response_decode.rs mirrors the structs and asserts the same sizes. */
 typedef char normfs_response_decode_sizes_ok[
     sizeof(struct normfs_wire_span) == 16 &&
-    sizeof(struct normfs_response_setup) == 48 &&
+    sizeof(struct normfs_response_setup) == 64 &&
     sizeof(struct normfs_response_ping) == 40 &&
     sizeof(struct normfs_response_write) == 32 &&
     sizeof(struct normfs_response_read) == 72 &&
-    sizeof(struct normfs_response) == 192 ? 1 : -1];
+    sizeof(struct normfs_response) == 208 ? 1 : -1];
 
 /*@ predicate normfs_response_setup_in(struct normfs_response_setup s, integer n) =
       normfs_wire_span_in(s.instance_id_bytes, n) &&
-      normfs_wire_span_in(s.instance_id, n);
+      normfs_wire_span_in(s.instance_id, n) &&
+      normfs_wire_span_in(s.mesh_peer_id, n);
 
     predicate normfs_response_read_in(struct normfs_response_read r, integer n) =
       normfs_wire_span_in(r.entry_id_raw, n) && normfs_wire_span_in(r.data, n);
@@ -48,6 +49,8 @@ normfs_response_decode_setup(const uint8_t *buf, size_t len, struct gremlin_byte
 		s.instance_id_bytes = normfs_wire_span_of(buf, len, r.instance_id_bytes);
 	if (r._has.instance_id)
 		s.instance_id = normfs_wire_span_of(buf, len, r.instance_id);
+	if (r._has.mesh_peer_id)
+		s.mesh_peer_id = normfs_wire_span_of(buf, len, r.mesh_peer_id);
 	s.present = 1;
 	*out = s;
 	return NORMFS_WIRE_OK;

@@ -35,6 +35,27 @@ async fn read_response<R: AsyncReadExt + Unpin>(stream: &mut R) -> ServerRespons
     ServerResponse::decode(payload.into()).unwrap()
 }
 
+#[tokio::test]
+async fn setup_reports_both_identities_without_a_mesh_listener() {
+    let dir = TempDir::new().unwrap();
+    let fs = memory_fs(&dir, QueueSettings::default()).await;
+    let mut stream = connect(fs.clone()).await;
+    stream
+        .write_all(&message(&Request::Setup { version: 1 }))
+        .await
+        .unwrap();
+    let response = read_response(&mut stream).await;
+    let setup = response.setup().unwrap();
+    assert_eq!(setup.version(), 1);
+    assert_eq!(setup.instance_id(), fs.get_instance_id());
+    assert_eq!(setup.instance_id_bytes(), fs.get_instance_id_bytes());
+    assert_eq!(
+        setup.mesh_peer_id().as_ref(),
+        fs.get_mesh_peer_id().as_bytes()
+    );
+    assert!(!dir.path().join(".mesh").exists());
+}
+
 fn write_message(write_id: u64, queue: &str, data: Vec<u8>) -> Vec<u8> {
     message(&Request::Write {
         write_id,

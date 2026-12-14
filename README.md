@@ -251,6 +251,13 @@ little-endian length and protobuf payload as TCP. The server derives its node
 identity from the data directory's `.crypto_seed` and stores peer state in
 `.mesh/`.
 
+`fs.get_mesh_peer_id()` returns the public `NodeId` before binding.
+TCP and WebSocket clients can send `Request::Setup { version: 1 }` and read
+`response.setup().unwrap().mesh_peer_id()`. The 48 bytes identify the peer
+even when Mesh is disabled. Clients still need a reachable address or relay.
+A server that omits the field yields empty bytes. The 32-byte NormFS instance
+ID remains separate.
+
 - Without `--mesh-listen`, the server starts only TCP. With it, TCP also
   listens on `--addr` (default `0.0.0.0:8888`) unless you pass `--mesh-only`.
   The mesh access list does not protect the regular TCP listener.
@@ -292,7 +299,8 @@ Use `endpoint.mux()` to register other services before starting the server.
 For a host with its own shutdown signal, `endpoint.run_until(stop)` takes a
 future returning `std::io::Result<()>`. If the host already owns an ncmesh
 multiplexer, `MeshServer::new(&mux, fs, access).await?` attaches only the
-NormFS listener. The host then manages the endpoint lifetime.
+NormFS listener. The host then manages the endpoint lifetime. Setup on that
+stream reports the multiplexer’s local ID, which can use a different seed.
 
 ### Runtime settings in the embedded Rust API
 
