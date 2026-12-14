@@ -135,7 +135,7 @@ impl ResponseSender for TcpResponseSender {
             let Ok(permit) = slots.clone().acquire_owned().await else {
                 return false;
             };
-            let mut frame = match response.encode_after(FRAME_HEADER_SIZE, FRAME_MAX_PAYLOAD) {
+            let frame = match frame::encode_response(&response) {
                 Ok(frame) => frame,
                 Err(e) => {
                     error!(
@@ -146,18 +146,6 @@ impl ResponseSender for TcpResponseSender {
                     return false;
                 }
             };
-            let size = frame.len() - FRAME_HEADER_SIZE;
-            match frame::encode_header(size as u64) {
-                Ok(header) => frame[..FRAME_HEADER_SIZE].copy_from_slice(&header),
-                Err(e) => {
-                    error!(
-                        "Cannot frame response (client_addr: {}, error: {})",
-                        self.client_addr, e
-                    );
-                    self.fail();
-                    return false;
-                }
-            }
             self.commands
                 .send(Command::Submit {
                     class,

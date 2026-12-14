@@ -227,6 +227,68 @@ not supported by this server yet.
 
 Ctrl+C initiates a close and flush; Unix service managers can also use SIGTERM.
 
+### Optional ncmesh transport
+
+The standard server starts with TCP only. To serve NormFS over encrypted
+ncmesh streams on loopback, run the same binary with Mesh enabled.
+
+```bash
+./target/release/normfs-server --data-dir ./normfs_data \
+  --mesh-only --mesh-listen 127.0.0.1:47621
+```
+
+**By default, every authenticated mesh peer can read and write all queues.**
+Omit `--mesh-allow-peer` or pass `--mesh-allow-peer '*'` for this behavior.
+To restrict access, repeat `--mesh-allow-peer NODE_ID` for each permitted
+client (hex or base64url). Previously paired peers outside the list lose
+queue access. Mixing `'*'` and IDs is an error.
+
+The server prints its node ID and UDP address at startup. On the same host,
+connect to `ncmesh://<server-id>?direct=127.0.0.1:47621` and open
+`ncmesh::stream::PORT_NORMFS` (1) on the connected peer. For a remote
+client, use a reachable address on both ends. Frames use the same eight-byte
+little-endian length and protobuf payload as TCP. The server derives its node
+identity from the data directory's `.crypto_seed` and stores peer state in
+`.mesh/`.
+
+- Without `--mesh-listen`, the server starts only TCP. With it, TCP also
+  listens on `--addr` (default `0.0.0.0:8888`) unless you pass `--mesh-only`.
+  The mesh access list does not protect the regular TCP listener.
+- No relay is configured by default. Repeat `--mesh-relay HOST:PORT` for UDP
+  or `--mesh-tcp-relay HOST:PORT` for TCP fallback. Names resolve at startup.
+  Configure a common relay on the client for discovery when direct UDP is
+  unavailable. A relay may disclose an endpoint to peers who know its ID.
+- To host a single-hop UDP relay, add
+  `--mesh-self-relay 127.0.0.1:47620`. The server registers with this relay.
+  **Anyone who can reach the relay socket can use it for forwarding.**
+  Choose its bind address accordingly. The relay limits forwarding to 20 Mbps
+  and 5,000 packets/s per circuit, 100 Mbps and 25,000 packets/s in total.
+
+#### Embedded Rust server
+
+Pass the existing `Arc<NormFS>` to `bind`. The same relay settings and access
+rules apply to the CLI and the library. No relay is needed for direct UDP.
+
+```rust,ignore
+use normfs::server::mesh::{MeshAccess, MeshConfig, NodeId};
+
+let mut config = MeshConfig::new("0.0.0.0:47621".parse()?);
+config.access = MeshAccess::Only(vec![NodeId::from_b64url_or_hex(client_id)?]);
+let endpoint = config.bind(fs.clone()).await?;
+let task = tokio::spawn(endpoint.run());
+```
+
+Set `config.relays` and `config.tcp_relays` to lists of host and port strings.
+Set `config.self_relay` to `Some(socket_addr)` to host a relay. The default
+`MeshAccess::All` permits every authenticated peer. An empty
+`MeshAccess::Only(vec![])` denies everyone.
+
+Use `endpoint.mux()` to register other services before starting the server.
+For a host with its own shutdown signal, `endpoint.run_until(stop)` takes a
+future returning `std::io::Result<()>`. If the host already owns an ncmesh
+multiplexer, `MeshServer::new(&mux, fs, access).await?` attaches only the
+NormFS listener. The host then manages the endpoint lifetime.
+
 ### Runtime settings in the embedded Rust API
 
 An embedded application can update its open `NormFS` instance:

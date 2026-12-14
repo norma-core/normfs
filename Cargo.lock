@@ -1408,6 +1408,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ncmesh"
+version = "0.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0378ba5a1e08b09548a1bac5dba883751353becf562ba36e630e7b14e798991d"
+dependencies = [
+ "aws-lc-sys",
+ "cc",
+ "log",
+ "tokio",
+]
+
+[[package]]
 name = "normfs"
 version = "0.6.0"
 dependencies = [
@@ -1424,6 +1436,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "log",
+ "ncmesh",
  "normfs",
  "normfs-cloud",
  "normfs-crypto",
