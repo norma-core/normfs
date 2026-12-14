@@ -29,7 +29,8 @@ fn mesh_requires_an_explicit_listener() {
 #[test]
 fn mesh_only_with_multiple_relays_and_peers() {
     let id = NodeId([1; 48]);
-    let other = NodeId([2; 48]);
+    let other = NodeId([0xf8; 48]);
+    assert!(other.to_b64url().starts_with('-'));
     let args = Args::try_parse_from([
         "normfs-server",
         "--mesh-only",
