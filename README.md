@@ -483,8 +483,12 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.6.0** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.0** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.0 adds optional ncmesh transport and the server's mesh peer ID
+in setup replies. Rust code constructing `Response::Setup` must supply the
+new `mesh_peer_id` field.
 
 Version 0.5.0 adds Bearer-authenticated cloud storage, live offload destination
 changes, and typed ML-DSA-65 signing. New store files use post-quantum
