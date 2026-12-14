@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest-m
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/cache@v6
         with:
           path: /tmp/verify-image
@@ -57,7 +57,7 @@ jobs:
     outputs:
       targets: ${{ steps.list.outputs.targets }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - id: list
         run: echo "targets=$(make -s -f verify/Makefile list-targets | jq -Rnc '[inputs | select(length > 0)]')" >> "$GITHUB_OUTPUT"
 
@@ -76,7 +76,7 @@ jobs:
       matrix:
         target: ${{ fromJSON(needs.targets.outputs.targets) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
 
       - name: Restore the pinned toolchain image
         uses: actions/cache@v6
