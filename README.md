@@ -266,7 +266,12 @@ ID remains separate.
   new ports, supply a fresh reachable address to either peer or configure a
   shared relay for discovery. A NAT may assign a different external port.
 - No relay is configured by default. Repeat `--mesh-relay HOST:PORT` for UDP
-  or `--mesh-tcp-relay HOST:PORT` for TCP fallback. Names resolve at startup.
+  or `--mesh-tcp-relay HOST:PORT` for TCP fallback. ncmesh keeps every DNS
+  answer in memory and resolves names again every 60 seconds. UDP uses
+  addresses matching the bound socket family. TCP can use both IPv4 and IPv6.
+  A successful refresh replaces the previous set for that name. Failed or
+  empty lookups retain the last usable answers and retry automatically.
+  A first lookup failure leaves direct connections and other relays available.
   Configure a common relay on the client for discovery when direct UDP is
   unavailable. A relay may disclose an endpoint to peers who know its ID.
 - To host a single-hop UDP relay, add
@@ -483,8 +488,11 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.0** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.1** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.1 refreshes named Mesh endpoints through ncmesh 0.0.3. The
+server also accepts base64url peer IDs beginning with a hyphen.
 
 Version 0.7.0 adds optional ncmesh transport and the server's mesh peer ID
 in setup replies. Rust code constructing `Response::Setup` must supply the

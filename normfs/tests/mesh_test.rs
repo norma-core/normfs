@@ -42,7 +42,10 @@ async fn exchange(relay: Option<SocketAddr>) {
     let fs = common::memory_fs(&dir, QueueSettings::all_active()).await;
     let endpoint = |name| {
         let mut cfg = MeshServiceConfig::new(dir.path().join(name), LOCAL.parse().unwrap());
-        cfg.relays.extend(relay);
+        if let Some(addr) = relay {
+            cfg.set_relays(&[format!("localhost:{}", addr.port())], &[])
+                .unwrap();
+        }
         cfg.relay_only = relay.is_some();
         cfg
     };
@@ -163,6 +166,30 @@ async fn embedded_relay_without_direct_routes() {
     let task = tokio::spawn(relay.run());
     timeout(TIMEOUT, exchange(Some(addr))).await.unwrap();
     task.abort();
+}
+
+#[tokio::test]
+async fn embedded_endpoint_discovers_a_named_relay_from_its_mesh_socket() {
+    let dir = TempDir::new().unwrap();
+    let fs = common::memory_fs(&dir, QueueSettings::all_active()).await;
+    let receiver = tokio::net::UdpSocket::bind(LOCAL).await.unwrap();
+    let relay = format!("localhost:{}", receiver.local_addr().unwrap().port());
+    let mut cfg = MeshConfig::new(LOCAL.parse().unwrap());
+    cfg.relays = vec![relay.clone(), relay.clone()];
+    let endpoint = cfg.bind(fs.clone()).await.unwrap();
+    let handle = endpoint.mux().handle();
+    let shared = handle.shareable_address(true).await.unwrap();
+    assert_eq!(shared.hosts.udp, [relay]);
+    assert!(shared.relays.is_empty());
+    let mut buf = [0; ncmesh::UDP_CAP];
+    let (len, from) = timeout(TIMEOUT, receiver.recv_from(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(from, handle.local_addr());
+    assert_eq!(len, ncmesh::RELAY_HELLO_SIZE);
+    endpoint.run_until(async { Ok(()) }).await.unwrap();
+    fs.close().await.unwrap();
 }
 
 #[tokio::test]

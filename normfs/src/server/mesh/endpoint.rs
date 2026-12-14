@@ -6,7 +6,6 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::net::lookup_host;
 use tokio::task::JoinHandle;
 
 /// Runtime options for an endpoint that shares the NormFS data directory.
@@ -14,7 +13,7 @@ use tokio::task::JoinHandle;
 pub struct MeshConfig {
     pub listen: SocketAddr,
     pub access: MeshAccess,
-    /// UDP relay host:port pairs, resolved at startup.
+    /// UDP relay host:port pairs. ncmesh refreshes named endpoints while running.
     pub relays: Vec<String>,
     /// TCP fallback relay host:port pairs.
     pub tcp_relays: Vec<String>,
@@ -43,8 +42,7 @@ impl MeshConfig {
             MeshAccess::All => config.open_peers = true,
             MeshAccess::Only(ids) => config.allowed_peer_ids.clone_from(ids),
         }
-        config.relays = resolve(&self.relays, Some(listen)).await?;
-        config.tcp_relays = resolve(&self.tcp_relays, None).await?;
+        config.set_relays(&self.relays, &self.tcp_relays)?;
 
         let relay = if let Some(addr) = self.self_relay {
             if addr.is_ipv4() != listen.is_ipv4() {
@@ -133,32 +131,6 @@ impl MeshEndpoint {
         worker.await.map_err(io::Error::other)?;
         result
     }
-}
-
-async fn resolve(hosts: &[String], family: Option<SocketAddr>) -> io::Result<Vec<SocketAddr>> {
-    let mut addrs = Vec::new();
-    for host in hosts {
-        let mut matched = false;
-        for addr in lookup_host(host).await? {
-            if addr.port() == 0
-                || addr.ip().is_unspecified()
-                || family.is_some_and(|local| local.is_ipv4() != addr.is_ipv4())
-            {
-                continue;
-            }
-            matched = true;
-            if !addrs.contains(&addr) {
-                addrs.push(addr);
-            }
-        }
-        if !matched {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("no usable mesh relay address for {host}"),
-            ));
-        }
-    }
-    Ok(addrs)
 }
 
 #[cfg(test)]

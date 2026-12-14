@@ -8,7 +8,7 @@ pub(super) struct MeshArgs {
     mesh_listen: Option<SocketAddr>,
 
     /// Allow only these peers (repeatable hex or base64url IDs). Omit or use '*' for all authenticated peers
-    #[arg(long, value_name = "NODE_ID|*", requires = "mesh_listen", value_parser = parse_peer)]
+    #[arg(long, value_name = "NODE_ID|*", requires = "mesh_listen", allow_hyphen_values = true, value_parser = parse_peer)]
     mesh_allow_peer: Vec<Peer>,
 
     /// Disable the regular TCP listener
