@@ -35,8 +35,8 @@ jobs:
     runs-on: ubuntu-latest-m
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/cache@v6
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/cache@v6.1.0
         with:
           path: /tmp/verify-image
           key: verify-image-${{ hashFiles('verify/Dockerfile') }}
@@ -57,7 +57,7 @@ jobs:
     outputs:
       targets: ${{ steps.list.outputs.targets }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - id: list
         run: echo "targets=$(make -s -f verify/Makefile list-targets | jq -Rnc '[inputs | select(length > 0)]')" >> "$GITHUB_OUTPUT"
 
@@ -76,10 +76,10 @@ jobs:
       matrix:
         target: ${{ fromJSON(needs.targets.outputs.targets) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
 
       - name: Restore the pinned toolchain image
-        uses: actions/cache@v6
+        uses: actions/cache@v6.1.0
         with:
           path: /tmp/verify-image
           key: verify-image-${{ hashFiles('verify/Dockerfile') }}
@@ -94,7 +94,7 @@ jobs:
       # The second prefix falls back to any target's cache, which is how the
       # first run per target picks up what an earlier run already proved.
       - name: Restore the proof cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@v6.1.0
         with:
           path: .wp-cache
           key: wp-cache-${{ hashFiles('verify/Dockerfile') }}-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -114,7 +114,7 @@ jobs:
 
       - name: Save the proof cache
         if: always()
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@v6.1.0
         with:
           path: .wp-cache
           key: wp-cache-${{ hashFiles('verify/Dockerfile') }}-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
