@@ -102,6 +102,7 @@ pub struct NormFS {
     memory_pointers: Arc<memory_pointers::MemoryPointers>,
     memory_pointer_task: JoinHandle<()>,
     crypto_ctx: Arc<CryptoContext>,
+    mesh_peer_id: ncmesh::NodeId,
     settings: NormFsSettings,
     queue_settings: Arc<RwLock<QueueSettings>>,
     persistence_gate: tokio::sync::RwLock<()>,
@@ -722,13 +723,19 @@ impl NormFS {
         ));
 
         let crypto_path = path.clone();
-        let (fresh_instance, crypto_ctx) = fs
+        let (fresh_instance, crypto_ctx, mesh_peer_id) = fs
             .run_blocking(move || {
                 let fresh = !CryptoContext::exists(&crypto_path);
                 let ctx = CryptoContext::open(&crypto_path).map_err(|e| {
                     std::io::Error::other(format!("Failed to open crypto context: {}", e))
                 })?;
-                Ok((fresh, Arc::new(ctx)))
+                let peer_id = ncmesh::store::DurableStore::read_only_identity(
+                    crypto_path.join(".mesh"),
+                    Some(&crypto_path),
+                )?
+                .ok_or_else(|| std::io::Error::other("missing NormFS mesh identity"))?
+                .node_id();
+                Ok((fresh, Arc::new(ctx), peer_id))
             })
             .await?;
 
@@ -965,6 +972,7 @@ impl NormFS {
             memory_pointer_task: memory_pointer_task.take(),
             lock_key,
             crypto_ctx,
+            mesh_peer_id,
             settings: settings.clone(),
             queue_settings,
             persistence_gate: Default::default(),
@@ -1201,6 +1209,11 @@ impl NormFS {
 
     pub fn get_instance_id_bytes(&self) -> Bytes {
         self.crypto_ctx.instance_id_bytes()
+    }
+
+    /// Public identity used by MeshConfig, available without binding a socket.
+    pub fn get_mesh_peer_id(&self) -> ncmesh::NodeId {
+        self.mesh_peer_id
     }
 
     pub fn get_instance_signing_key(&self) -> normfs_crypto::PublicSigningKey {

@@ -107,6 +107,21 @@ async fn read_response(stream: &mut TcpStream) -> ServerResponse {
 }
 
 #[tokio::test]
+async fn setup_reports_mesh_peer_id() {
+    let dir = TempDir::new().unwrap();
+    let fs = memory_fs(&dir, QueueSettings::default()).await;
+    let mut stream = connect(serve(fs.clone()).await).await;
+    let request = Request::Setup { version: 1 }.encode().unwrap();
+    stream.write_all(&frame(&request)).await.unwrap();
+    let response = read_response(&mut stream).await;
+    let setup = response.setup().unwrap();
+    assert_eq!(
+        setup.mesh_peer_id().as_ref(),
+        fs.get_mesh_peer_id().as_bytes()
+    );
+}
+
+#[tokio::test]
 async fn a_lone_reply_reaches_the_client_without_further_traffic() {
     let temp_dir = TempDir::new().unwrap();
     let fs = memory_fs(&temp_dir, QueueSettings::default()).await;

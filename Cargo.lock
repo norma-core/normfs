@@ -1408,8 +1408,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ncmesh"
+version = "0.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "abe0db7c1c7cf51b28d72f32a8ffd83fb9a32bd78f615a51e89bec0f0f6af84d"
+dependencies = [
+ "aws-lc-sys",
+ "cc",
+ "log",
+ "tokio",
+]
+
+[[package]]
 name = "normfs"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "cc",
@@ -1424,6 +1436,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "log",
+ "ncmesh",
  "normfs",
  "normfs-cloud",
  "normfs-crypto",
@@ -1440,7 +1453,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-capi"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "env_logger",
@@ -1451,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-cloud"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "env_logger",
@@ -1475,7 +1488,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-crypto"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aes-gcm",
  "aws-lc-rs",
@@ -1494,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-fs"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "cc",
@@ -1509,7 +1522,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-store"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "cc",
@@ -1532,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-time"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "libc",
  "windows-sys 0.101.0",
@@ -1540,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-types"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "cc",
@@ -1549,7 +1562,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-wal"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "cc",
@@ -2660,7 +2673,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "uintn"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "cc",

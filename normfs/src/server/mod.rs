@@ -5,6 +5,7 @@ mod command_processor_test;
 mod frame;
 #[cfg(test)]
 mod frame_test;
+pub mod mesh;
 mod net;
 #[cfg(test)]
 mod net_test;

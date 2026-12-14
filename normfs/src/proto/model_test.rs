@@ -114,6 +114,7 @@ pub(crate) struct SetupResponse {
     pub(crate) version: u64,
     pub(crate) instance_id_bytes: Bytes,
     pub(crate) instance_id: String,
+    pub(crate) mesh_peer_id: Bytes,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -143,6 +144,7 @@ impl ServerResponse {
                 version: setup.version,
                 instance_id_bytes: &setup.instance_id_bytes,
                 instance_id: &setup.instance_id,
+                mesh_peer_id: &setup.mesh_peer_id,
             });
         }
         if let Some(ping) = self.ping {
@@ -187,6 +189,7 @@ impl ServerResponse {
                 version: s.version(),
                 instance_id_bytes: s.instance_id_bytes(),
                 instance_id: s.instance_id().to_string(),
+                mesh_peer_id: s.mesh_peer_id(),
             }),
             ping: response.ping(),
             write: response.write().map(|w| WriteResponse {

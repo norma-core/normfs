@@ -15,6 +15,7 @@ pub(crate) fn responses() -> Vec<ServerResponse> {
             setup: Some(SetupResponse {
                 version: 1,
                 instance_id_bytes: Bytes::from_static(&[0; 16]),
+                mesh_peer_id: Bytes::new(),
                 instance_id: "станция-1".to_string(),
             }),
             ..Default::default()

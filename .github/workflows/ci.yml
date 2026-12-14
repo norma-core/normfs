@@ -180,6 +180,8 @@ jobs:
       # (a yanked dep replaced behind our back, a manifest bump nobody
       # relocked) fails here rather than at `cargo publish`.
       - run: cargo test --workspace --locked
+      - name: Test server CLI options
+        run: cargo test --locked -p normfs --features server-bin --bin normfs-server
 
   arm64-tests:
     name: Linux arm64 (tests, native)

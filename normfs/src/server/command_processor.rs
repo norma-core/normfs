@@ -346,6 +346,7 @@ type Writers = Mutex<HashMap<QueueId, mpsc::UnboundedSender<WriteJob>>>;
 #[derive(Clone)]
 pub struct CommandProcessor {
     normfs: Arc<NormFS>,
+    mesh_peer_id: ncmesh::NodeId,
     in_flight: Arc<Semaphore>,
     follows: Arc<Semaphore>,
     writers: Arc<Writers>,
@@ -353,8 +354,14 @@ pub struct CommandProcessor {
 
 impl CommandProcessor {
     pub fn new(normfs: Arc<NormFS>) -> Self {
+        let peer_id = normfs.get_mesh_peer_id();
+        Self::with_mesh_peer_id(normfs, peer_id)
+    }
+
+    pub(super) fn with_mesh_peer_id(normfs: Arc<NormFS>, mesh_peer_id: ncmesh::NodeId) -> Self {
         CommandProcessor {
             normfs,
+            mesh_peer_id,
             in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             follows: Arc::new(Semaphore::new(MAX_FOLLOWS)),
             writers: Arc::new(Mutex::new(HashMap::new())),
@@ -515,6 +522,7 @@ impl CommandProcessor {
             version: request.version,
             instance_id_bytes: &instance_id_bytes,
             instance_id: self.normfs.get_instance_id(),
+            mesh_peer_id: self.mesh_peer_id.as_bytes(),
         };
 
         let _ = sender.send_response(response).await;

@@ -35,8 +35,16 @@ struct CEncodeResult {
     status: c_int,
 }
 
+#[repr(C)]
+struct CDecodeResult {
+    payload_len: u64,
+    consumed: usize,
+    status: c_int,
+}
+
 unsafe extern "C" {
     fn normfs_frame_header_encode(payload_len: u64, out: *mut u8, out_len: usize) -> CEncodeResult;
+    fn normfs_frame_header_decode(buf: *const u8, len: usize) -> CDecodeResult;
 }
 
 fn map_status(status: c_int, payload_len: u64) -> Result<(), FrameError> {
@@ -54,4 +62,21 @@ pub(crate) fn encode_header(payload_len: u64) -> Result<[u8; FRAME_HEADER_SIZE],
     let r = unsafe { normfs_frame_header_encode(payload_len, out.as_mut_ptr(), out.len()) };
     map_status(r.status, payload_len)?;
     Ok(out)
+}
+
+pub(crate) fn decode_header(header: &[u8; FRAME_HEADER_SIZE]) -> Result<u64, FrameError> {
+    // SAFETY: the C decoder only reads the supplied eight bytes and retains no pointer.
+    let r = unsafe { normfs_frame_header_decode(header.as_ptr(), header.len()) };
+    map_status(r.status, r.payload_len)?;
+    Ok(r.payload_len)
+}
+
+pub(crate) fn encode_response(response: &crate::proto::Response<'_>) -> std::io::Result<Vec<u8>> {
+    let mut frame = response
+        .encode_after(FRAME_HEADER_SIZE, FRAME_MAX_PAYLOAD)
+        .map_err(std::io::Error::other)?;
+    let size = frame.len() - FRAME_HEADER_SIZE;
+    let header = encode_header(size as u64).map_err(std::io::Error::other)?;
+    frame[..FRAME_HEADER_SIZE].copy_from_slice(&header);
+    Ok(frame)
 }

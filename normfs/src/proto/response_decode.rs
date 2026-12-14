@@ -15,6 +15,7 @@ struct CSetup {
     version: u64,
     instance_id_bytes: CSpan,
     instance_id: CSpan,
+    mesh_peer_id: CSpan,
     present: c_int,
 }
 
@@ -60,11 +61,11 @@ struct CResponse {
     read: CRead,
 }
 
-const _: () = assert!(std::mem::size_of::<CSetup>() == 48);
+const _: () = assert!(std::mem::size_of::<CSetup>() == 64);
 const _: () = assert!(std::mem::size_of::<CPing>() == 40);
 const _: () = assert!(std::mem::size_of::<CWrite>() == 32);
 const _: () = assert!(std::mem::size_of::<CRead>() == 72);
-const _: () = assert!(std::mem::size_of::<CResponse>() == 192);
+const _: () = assert!(std::mem::size_of::<CResponse>() == 208);
 
 unsafe extern "C" {
     fn normfs_response_decode(
@@ -133,6 +134,7 @@ impl ServerResponse {
 
         c.setup.instance_id_bytes.checked(&buf)?;
         c.setup.instance_id.checked_utf8(&buf)?;
+        c.setup.mesh_peer_id.checked(&buf)?;
         for id in &ids {
             id.checked(&buf)?;
         }
@@ -187,6 +189,11 @@ impl<'a> SetupResponse<'a> {
 
     pub fn instance_id(&self) -> &'a str {
         self.c.instance_id.str(self.buf)
+    }
+
+    /// The server's raw ncmesh NodeId, empty if the server omitted it.
+    pub fn mesh_peer_id(&self) -> Bytes {
+        self.c.mesh_peer_id.bytes(self.buf)
     }
 }
 

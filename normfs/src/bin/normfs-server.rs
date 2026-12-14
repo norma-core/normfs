@@ -4,6 +4,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[path = "normfs-server/mesh.rs"]
+mod mesh;
+
 #[path = "normfs-server/size.rs"]
 mod size;
 #[cfg(test)]
@@ -52,7 +55,7 @@ enum PersistMode {
     Store,
 }
 
-/// NormFS TCP Server - A standalone TCP server for NormFS
+/// Standalone NormFS server
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None,
     after_help = "Sizes accept bytes or case-insensitive units: KiB/MiB/GiB/TiB/PiB/EiB (powers of 1024), KB/MB/GB/TB/PB/EB (powers of 1000). Fractions must resolve to whole bytes, e.g. 1.5GiB.")]
@@ -60,6 +63,9 @@ struct Args {
     /// TCP address to listen on
     #[arg(short, long, default_value = "0.0.0.0:8888")]
     addr: String,
+
+    #[command(flatten)]
+    mesh: mesh::MeshArgs,
 
     /// Base folder for normfs storage
     #[arg(short, long, default_value = "./normfs_data")]
@@ -135,11 +141,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let args = Args::parse();
+    let mesh_only = args.mesh.mesh_only;
+    let mesh = args.mesh.config()?;
 
     setup_ulimits()?;
 
-    log::info!("NormFS TCP Server starting...");
-    log::info!("TCP address: {}", args.addr);
+    log::info!("NormFS server starting...");
     log::info!("Data directory: {:?}", args.data_dir);
     log::info!(
         "Active page budget: {} bytes, page size: {} bytes",
@@ -236,30 +243,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let normfs = Arc::new(normfs);
 
-    let tcp_addr: SocketAddr = args
-        .addr
-        .parse()
-        .or_else(|_| format!("0.0.0.0:{}", args.addr).parse())
-        .map_err(|e| format!("Invalid address '{}': {}", args.addr, e))?;
-
-    let server = normfs::server::Server::new(tcp_addr, normfs.clone()).await?;
-    log::info!("NormFS TCP server listening on {}", tcp_addr);
-
-    let normfs_for_shutdown = normfs.clone();
-    tokio::spawn(async move {
-        stop_signal().await;
-        log::info!("Received a stop signal, shutting down...");
-        log::info!("Closing NormFS (writing WAL)...");
-        if let Err(e) = normfs_for_shutdown.close().await {
-            log::error!("Error during NormFS close: {}", e);
+    let tcp = async {
+        if mesh_only {
+            return std::future::pending().await;
         }
-        log::info!("NormFS closed successfully");
-        std::process::exit(0);
-    });
+        serve_tcp(&args.addr, normfs.clone()).await
+    };
 
-    server.run().await?;
+    let until_stop = async {
+        tokio::select! {
+            result = tcp => result,
+            _ = stop_signal() => Ok(()),
+        }
+    };
+    let result = match mesh {
+        Some(config) => match config.bind(normfs.clone()).await {
+            Ok(endpoint) => endpoint.run_until(until_stop).await,
+            Err(e) => Err(e),
+        },
+        None => until_stop.await,
+    };
 
+    log::info!("Closing NormFS (writing WAL)...");
+    normfs.close().await?;
+    result?;
     Ok(())
+}
+
+async fn serve_tcp(addr: &str, normfs: Arc<NormFS>) -> std::io::Result<()> {
+    let addr: SocketAddr = addr
+        .parse()
+        .or_else(|_| format!("0.0.0.0:{addr}").parse())
+        .map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("Invalid address '{addr}': {e}"),
+            )
+        })?;
+    normfs::server::Server::new(addr, normfs).await?.run().await
 }
 
 /// Ctrl+C, or SIGTERM from a service manager: without a close, a store-only

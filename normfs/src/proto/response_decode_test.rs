@@ -32,6 +32,27 @@ fn test_decodes_what_the_encoder_writes() {
 }
 
 #[test]
+fn setup_mesh_peer_id_uses_bytes_field_four() {
+    let peer = [0x91; 48];
+    let setup = super::Response::Setup {
+        version: 1,
+        instance_id_bytes: &[],
+        instance_id: "",
+        mesh_peer_id: &peer,
+    };
+    let mut bytes = vec![0x0a, 52, 0x08, 1, 0x22, 48];
+    bytes.extend_from_slice(&peer);
+    assert_eq!(setup.encode().unwrap(), bytes);
+    assert_eq!(
+        decode(&bytes).unwrap().setup.unwrap().mesh_peer_id,
+        &peer[..]
+    );
+    bytes[1] -= 1;
+    bytes.pop();
+    assert_eq!(decode(&bytes), Err(DecodeError::Truncated));
+}
+
+#[test]
 fn test_ids_past_the_first_buffer_are_all_read() {
     let response = Model {
         write: Some(WriteResponse {

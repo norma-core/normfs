@@ -9,6 +9,8 @@ async fn identity_proof_survives_reopen_without_exporting_seed() {
         .await
         .unwrap();
     let id = fs.get_instance_id_bytes();
+    let peer = fs.get_mesh_peer_id();
+    assert!(!directory.path().join(".mesh").exists());
     let key = fs.get_instance_signing_key();
     let signature = fs.sign_instance_message(message).unwrap();
     let verifier = CryptoContext::open(directory.path()).unwrap();
@@ -23,6 +25,7 @@ async fn identity_proof_survives_reopen_without_exporting_seed() {
         .await
         .unwrap();
     assert_eq!(id, reopened.get_instance_id_bytes());
+    assert_eq!(peer, reopened.get_mesh_peer_id());
     assert_eq!(key, reopened.get_instance_signing_key());
     key.verify(message, &reopened.sign_instance_message(message).unwrap())
         .unwrap();

@@ -227,6 +227,81 @@ not supported by this server yet.
 
 Ctrl+C initiates a close and flush; Unix service managers can also use SIGTERM.
 
+### Optional ncmesh transport
+
+The standard server starts with TCP only. To serve NormFS over encrypted
+ncmesh streams on loopback, run the same binary with Mesh enabled.
+
+```bash
+./target/release/normfs-server --data-dir ./normfs_data \
+  --mesh-only --mesh-listen 127.0.0.1:47621
+```
+
+**By default, every authenticated mesh peer can read and write all queues.**
+Omit `--mesh-allow-peer` or pass `--mesh-allow-peer '*'` for this behavior.
+To restrict access, repeat `--mesh-allow-peer NODE_ID` for each permitted
+client (hex or base64url). Previously paired peers outside the list lose
+queue access. Mixing `'*'` and IDs is an error.
+
+The server prints its node ID and UDP address at startup. On the same host,
+connect to `ncmesh://<server-id>?direct=127.0.0.1:47621` and open
+`ncmesh::stream::PORT_NORMFS` (1) on the connected peer. For a remote
+client, use a reachable address on both ends. Frames use the same eight-byte
+little-endian length and protobuf payload as TCP. The server derives its node
+identity from the data directory's `.crypto_seed` and stores peer state in
+`.mesh/`.
+
+`fs.get_mesh_peer_id()` returns the public `NodeId` before binding.
+TCP and WebSocket clients can send `Request::Setup { version: 1 }` and read
+`response.setup().unwrap().mesh_peer_id()`. The 48 bytes identify the peer
+even when Mesh is disabled. Clients still need a reachable address or relay.
+A server that omits the field yields empty bytes. The 32-byte NormFS instance
+ID remains separate.
+
+- Without `--mesh-listen`, the server starts only TCP. With it, TCP also
+  listens on `--addr` (default `0.0.0.0:8888`) unless you pass `--mesh-only`.
+  The mesh access list does not protect the regular TCP listener.
+- Use `--mesh-listen 0.0.0.0:0` to let the OS choose the UDP port. Direct
+  traffic and UDP relay traffic share this socket. If both peers restart on
+  new ports, supply a fresh reachable address to either peer or configure a
+  shared relay for discovery. A NAT may assign a different external port.
+- No relay is configured by default. Repeat `--mesh-relay HOST:PORT` for UDP
+  or `--mesh-tcp-relay HOST:PORT` for TCP fallback. Names resolve at startup.
+  Configure a common relay on the client for discovery when direct UDP is
+  unavailable. A relay may disclose an endpoint to peers who know its ID.
+- To host a single-hop UDP relay, add
+  `--mesh-self-relay 127.0.0.1:47620`. The server registers with this relay.
+  **Anyone who can reach the relay socket can use it for forwarding.**
+  Choose its bind address accordingly. The relay limits forwarding to 20 Mbps
+  and 5,000 packets/s per circuit, 100 Mbps and 25,000 packets/s in total.
+
+#### Embedded Rust server
+
+Pass the existing `Arc<NormFS>` to `bind`. The same relay settings and access
+rules apply to the CLI and the library. No relay is needed for direct UDP.
+
+```rust,ignore
+use normfs::server::mesh::{MeshAccess, MeshConfig, NodeId};
+
+let mut config = MeshConfig::new("0.0.0.0:47621".parse()?);
+config.access = MeshAccess::Only(vec![NodeId::from_b64url_or_hex(client_id)?]);
+let endpoint = config.bind(fs.clone()).await?;
+let bound_addr = endpoint.mux().handle().local_addr();
+let task = tokio::spawn(endpoint.run());
+```
+
+Set `config.relays` and `config.tcp_relays` to lists of host and port strings.
+Set `config.self_relay` to `Some(socket_addr)` to host a relay. The default
+`MeshAccess::All` permits every authenticated peer. An empty
+`MeshAccess::Only(vec![])` denies everyone.
+
+Use `endpoint.mux()` to register other services before starting the server.
+For a host with its own shutdown signal, `endpoint.run_until(stop)` takes a
+future returning `std::io::Result<()>`. If the host already owns an ncmesh
+multiplexer, `MeshServer::new(&mux, fs, access).await?` attaches only the
+NormFS listener. The host then manages the endpoint lifetime. Setup on that
+stream reports the multiplexer’s local ID, which can use a different seed.
+
 ### Runtime settings in the embedded Rust API
 
 An embedded application can update its open `NormFS` instance:
@@ -408,8 +483,12 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.6.0** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.0** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.0 adds optional ncmesh transport and the server's mesh peer ID
+in setup replies. Rust code constructing `Response::Setup` must supply the
+new `mesh_peer_id` field.
 
 Version 0.5.0 adds Bearer-authenticated cloud storage, live offload destination
 changes, and typed ML-DSA-65 signing. New store files use post-quantum
