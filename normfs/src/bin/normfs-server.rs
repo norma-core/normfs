@@ -13,28 +13,47 @@ mod size;
 #[path = "normfs-server/size_test.rs"]
 mod size_test;
 
+#[cfg(all(unix, test))]
+#[path = "normfs-server/ulimits_test.rs"]
+mod ulimits_test;
+
+#[cfg(unix)]
+fn raised_nofile_limit(mut limit: libc::rlimit) -> Option<libc::rlimit> {
+    // A service manager may cap the hard limit below the high-load target.
+    let target = limit.rlim_max.min(256_000);
+    if limit.rlim_cur >= target {
+        return None;
+    }
+    limit.rlim_cur = target;
+    Some(limit)
+}
+
 #[cfg(unix)]
 fn setup_ulimits() -> Result<(), Box<dyn std::error::Error>> {
     use libc::{getrlimit, rlimit, setrlimit, RLIMIT_NOFILE};
     use std::mem::MaybeUninit;
 
-    unsafe {
-        let mut rlim = MaybeUninit::<rlimit>::uninit();
-        if getrlimit(RLIMIT_NOFILE, rlim.as_mut_ptr()) != 0 {
-            return Err("Failed to get current RLIMIT_NOFILE".into());
-        }
-
-        let mut rlim = rlim.assume_init();
-        rlim.rlim_cur = 256000;
-        rlim.rlim_max = 256000;
-
-        if setrlimit(RLIMIT_NOFILE, &rlim) != 0 {
-            return Err("Failed to set RLIMIT_NOFILE to 256000".into());
-        }
-
-        log::info!("Set RLIMIT_NOFILE to 256000 for high load");
+    let mut limit = MaybeUninit::<rlimit>::uninit();
+    if unsafe { getrlimit(RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
+        return Err(format!(
+            "Failed to read RLIMIT_NOFILE: {}",
+            std::io::Error::last_os_error()
+        )
+        .into());
     }
-
+    // A successful getrlimit initialized both fields.
+    let Some(limit) = raised_nofile_limit(unsafe { limit.assume_init() }) else {
+        return Ok(());
+    };
+    if unsafe { setrlimit(RLIMIT_NOFILE, &limit) } != 0 {
+        return Err(format!(
+            "Failed to raise RLIMIT_NOFILE to {}: {}",
+            limit.rlim_cur,
+            std::io::Error::last_os_error()
+        )
+        .into());
+    }
+    log::info!("Raised RLIMIT_NOFILE to {}", limit.rlim_cur);
     Ok(())
 }
 
