@@ -1,6 +1,7 @@
 package normfs_go
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -11,6 +12,49 @@ import (
 
 	pb "github.com/norma-core/normfs/normfs_go/pb/normfs"
 )
+
+type frameConn struct {
+	net.Conn
+	writes int
+	frame  []byte
+	short  bool
+}
+
+func (c *frameConn) SetWriteDeadline(time.Time) error { return nil }
+
+func (c *frameConn) Write(data []byte) (int, error) {
+	c.writes++
+	c.frame = bytes.Clone(data)
+	if c.short {
+		return len(data) - 1, nil
+	}
+	return len(data), nil
+}
+
+func TestRequestFrame(t *testing.T) {
+	c := client{logger: slog.Default()}
+	for _, req := range []*pb.ClientRequest{
+		{},
+		{Setup: &pb.SetupRequest{Version: 1}},
+		{Ping: &pb.PingRequest{Sequence: 42}},
+		{Write: &pb.WriteRequest{WriteId: 1, QueueId: "frames", Packets: [][]byte{bytes.Repeat([]byte{7}, 65536)}}},
+		{Read: &pb.ReadRequest{QueueId: "frames"}},
+	} {
+		conn := &frameConn{}
+		if err := c.sendMessageInternal(req, conn); err != nil {
+			t.Fatal(err)
+		}
+		payload := req.Marshal()
+		if conn.writes != 1 || len(conn.frame) != 8+len(payload) ||
+			binary.LittleEndian.Uint64(conn.frame) != uint64(len(payload)) ||
+			!bytes.Equal(conn.frame[8:], payload) {
+			t.Fatalf("invalid request frame of %d bytes in %d writes", len(conn.frame), conn.writes)
+		}
+	}
+	if err := c.sendMessageInternal(&pb.ClientRequest{}, &frameConn{short: true}); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("short write returned %v", err)
+	}
+}
 
 func TestTCPReconnect(t *testing.T) {
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})

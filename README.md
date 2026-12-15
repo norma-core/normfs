@@ -491,8 +491,12 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.2** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.3** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.3 uses ncmesh 0.0.5 to keep late relay discovery replies from
+interrupting path comparisons. The Go client sends each request and its
+length in one write over both Mesh and TCP.
 
 Version 0.7.2 uses ncmesh 0.0.4 to score paths by latency and probe loss.
 The [Go client](normfs_go/README.md#connect-over-mesh) can open a Mesh

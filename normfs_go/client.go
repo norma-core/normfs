@@ -29,6 +29,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	gremlin "github.com/norma-core/norma-core/shared/gremlin_go"
 	pb "github.com/norma-core/normfs/normfs_go/pb/normfs"
 	"github.com/norma-core/normfs/normfs_go/uintn"
 )
@@ -357,26 +358,24 @@ func (c *client) sendMessageInternal(req *pb.ClientRequest, conn net.Conn) error
 		c.handleReadWriteError(err.Error(), err)
 		return err
 	}
-	payload := req.Marshal()
-	size := uint64(len(payload))
-	sizeBytes := make([]byte, 8)
-	binary.LittleEndian.PutUint64(sizeBytes, size)
+	// One stream write avoids a separate Mesh segment for the length prefix.
+	size := req.XXX_PbContentSize()
+	frame := gremlin.NewWriter(8 + size)
+	frame.AppendFixed64WithoutTag(uint64(size))
+	req.MarshalTo(frame)
 
 	if err := conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
 		c.handleReadWriteError("sendMessageInternal: setting write deadline", err)
 		return err
 	}
-	_, err := conn.Write(sizeBytes)
-	if err != nil {
-		c.handleReadWriteError("sendMessageInternal: writing size", err)
-		return err
+	data := frame.Bytes()
+	n, err := conn.Write(data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
 	}
-	if size > 0 {
-		_, err = conn.Write(payload)
-		if err != nil {
-			c.handleReadWriteError("sendMessageInternal: writing payload", err)
-			return err
-		}
+	if err != nil {
+		c.handleReadWriteError("sendMessageInternal: writing request", err)
+		return err
 	}
 	if err := conn.SetWriteDeadline(time.Time{}); err != nil {
 		c.logger.Warn("sendMessageInternal: failed to reset write deadline", "error", err)
