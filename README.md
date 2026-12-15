@@ -243,6 +243,9 @@ To restrict access, repeat `--mesh-allow-peer NODE_ID` for each permitted
 client (hex or base64url). Previously paired peers outside the list lose
 queue access. Mixing `'*'` and IDs is an error.
 
+The [Go Mesh client](normfs_go/README.md#connect-over-mesh) uses
+`NewMeshClient` with a caller-owned endpoint and an optional direct address.
+
 The server prints its node ID and UDP address at startup. On the same host,
 connect to `ncmesh://<server-id>?direct=127.0.0.1:47621` and open
 `ncmesh::stream::PORT_NORMFS` (1) on the connected peer. For a remote
@@ -488,8 +491,12 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.1** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.2** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.2 uses ncmesh 0.0.4 to score paths by latency and probe loss.
+The [Go client](normfs_go/README.md#connect-over-mesh) can open a Mesh
+stream, verify the server ID and reconnect over the same endpoint.
 
 Version 0.7.1 refreshes named Mesh endpoints through ncmesh 0.0.3. The
 server also accepts base64url peer IDs beginning with a hyphen.
