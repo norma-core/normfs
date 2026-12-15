@@ -53,6 +53,71 @@ func main() {
 }
 ```
 
+## Connect over Mesh
+
+Use Go 1.26 or later. A Mesh client takes a caller-owned
+[`ncmesh.Endpoint`](https://github.com/norma-core/ncmesh/tree/main/src/shared/meshgo).
+The same endpoint can serve other ports, change relays and open additional
+clients. Each client owns one bidirectional stream on virtual port 1.
+
+Start the [Mesh-only server](../README.md#optional-ncmesh-transport) on
+`127.0.0.1:47621` and pass its printed node ID to this example.
+
+```go
+package main
+
+import (
+    "context"
+    "log"
+    "log/slog"
+    "os"
+    "time"
+
+    ncmesh "github.com/norma-core/ncmesh/src/shared/meshgo"
+    normfs "github.com/norma-core/normfs/normfs_go"
+)
+
+func main() {
+    peer, err := ncmesh.Open(ncmesh.Config{
+        StateDir: "./client-mesh",
+        Listen:   "127.0.0.1:0",
+    })
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer peer.Close()
+    ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+    defer cancel()
+    client, err := normfs.NewMeshClient(ctx, peer, os.Args[1], slog.Default(), "127.0.0.1:47621")
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer client.Close()
+    log.Print(client.MeshPeerID().Address())
+    if _, err := client.Enqueue("sensors/imu", []byte("reading")); err != nil {
+        log.Print(err)
+    }
+}
+```
+
+For remote connections choose a reachable UDP listener or configure
+`Relays` or `TCPRelays` on the endpoint and the server. With a shared
+relay, omit the direct address and pass `ncmesh://<server-id>`.
+Set `RelayOnly` to suppress direct connections. A restricted server needs
+the client endpoint's `peer.ID().String()` in its allowlist.
+
+The setup reply must identify the authenticated Mesh peer. If the stream
+drops, the client dials the same Mesh ID again. In-flight requests fail
+and unconfirmed writes are never replayed automatically. `Close` stops
+reconnection and releases only this stream.
+
+To run the live direct and relay-only tests from the repository root, use
+
+```sh
+cargo build --locked -p normfs --features server-bin --bin normfs-server
+NORMFS_SERVER="$PWD/target/debug/normfs-server" CGO_ENABLED=0 go test -count=1 ./normfs_go/...
+```
+
 ## Features
 
 - 🔌 **Simple API**: Easy-to-use client for all NormFS operations

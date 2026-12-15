@@ -41,87 +41,20 @@ var (
 )
 
 func (c *client) Enqueue(queueID string, data []byte) (uintn.UintN, error) {
-	c.mu.Lock()
-	connected := c.connected
-	setupDone := c.setupDone
-	c.mu.Unlock()
-
-	if !connected || !setupDone {
-		return nil, ErrNotConnected
+	ids, err := c.EnqueuePack(queueID, [][]byte{data})
+	if err != nil {
+		return nil, err
 	}
-
-	writeID := c.nextWriteID.Add(1)
-
-	respChan := make(chan *pb.ServerResponseReader, 1)
-	c.pendingWritesMu.Lock()
-	c.pendingWrites[writeID] = respChan
-	c.pendingWritesMu.Unlock()
-
-	defer func() {
-		c.pendingWritesMu.Lock()
-		delete(c.pendingWrites, writeID)
-		c.pendingWritesMu.Unlock()
-		close(respChan)
-	}()
-
-	request := &pb.ClientRequest{
-		Write: &pb.WriteRequest{
-			WriteId: writeID,
-			QueueId: queueID,
-			Packets: [][]byte{data},
-		},
-	}
-
-	select {
-	case c.c2s <- request:
-		c.logger.Debug("Enqueue request sent to buffer", "writeID", writeID, "queueID", queueID)
-	default:
-		c.logger.Warn("Enqueue request failed, client buffer full", "writeID", writeID, "queueID", queueID)
-		return nil, ErrBufferFull
-	}
-
-	serverRespReader := <-respChan
-	if serverRespReader == nil {
-		// This indicates failPendingWrites was called due to connection error
-		c.logger.Warn("Enqueue failed, connection closed while waiting for response", "writeID", writeID)
-		return nil, ErrConnectionClosed
-	}
-
-	enqResponse := serverRespReader.GetWrite()
-
-	switch enqResponse.GetResult() {
-	case pb.WriteResponse_WR_DONE: // Assuming this is the success enum value from your .proto
-		lastIdBytes := enqResponse.GetIds()[0].GetRaw()
-		assignedID, err := uintn.FromLEBytes(lastIdBytes)
-		if err != nil {
-			// panic because this should never happen in normal operation
-			c.logger.Error("Failed to convert assigned ID bytes to UintN", "writeID", writeID, "error", err)
-			panic(err)
-		}
-		c.logger.Debug("Enqueue successful", "writeID", writeID, "assignedID", assignedID.String())
-		return assignedID, nil
-	case pb.WriteResponse_WR_SERVER_ERROR:
-		c.logger.Debug("Enqueue failed, server returned an error status", "writeID", writeID)
-		return nil, ErrServerSide
-	default:
-		return nil, errors.New("unexpected response from server: " + enqResponse.GetResult().String())
-	}
+	return ids[0], nil
 }
 
 func (c *client) EnqueuePack(queueID string, data [][]byte) ([]uintn.UintN, error) {
-	c.mu.Lock()
-	connected := c.connected
-	setupDone := c.setupDone
-	c.mu.Unlock()
-
-	if !connected || !setupDone {
-		return nil, ErrNotConnected
-	}
-
 	if len(data) == 0 {
+		if !c.ready() {
+			return nil, ErrNotConnected
+		}
 		return nil, nil
 	}
-
 	writeID := c.nextWriteID.Add(1)
 
 	respChan := make(chan *pb.ServerResponseReader, 1)
@@ -133,7 +66,6 @@ func (c *client) EnqueuePack(queueID string, data [][]byte) ([]uintn.UintN, erro
 		c.pendingWritesMu.Lock()
 		delete(c.pendingWrites, writeID)
 		c.pendingWritesMu.Unlock()
-		close(respChan)
 	}()
 
 	request := &pb.ClientRequest{
@@ -144,36 +76,30 @@ func (c *client) EnqueuePack(queueID string, data [][]byte) ([]uintn.UintN, erro
 		},
 	}
 
-	select {
-	case c.c2s <- request:
-		c.logger.Debug("EnqueuePack request sent to buffer", "writeID", writeID, "queueID", queueID, "packetCount", len(data))
-	default:
-		c.logger.Warn("EnqueuePack request failed, client buffer full", "writeID", writeID, "queueID", queueID)
-		return nil, ErrBufferFull
+	done, err := c.submit(request)
+	if err != nil {
+		return nil, err
 	}
-
-	serverRespReader := <-respChan
-	if serverRespReader == nil {
-		c.logger.Warn("EnqueuePack failed, connection closed while waiting for response", "writeID", writeID)
+	var serverRespReader *pb.ServerResponseReader
+	select {
+	case serverRespReader = <-respChan:
+	case <-done:
 		return nil, ErrConnectionClosed
 	}
-
 	writeResponse := serverRespReader.GetWrite()
 	switch writeResponse.GetResult() {
 	case pb.WriteResponse_WR_DONE:
-		assignedIDs := make([]uintn.UintN, len(data))
-		for i, idBytes := range writeResponse.GetIds() {
-			id, err := uintn.FromLEBytes(idBytes.GetRaw())
+		ids := writeResponse.GetIds()
+		if len(ids) != len(data) {
+			return nil, ErrInvalidResponse
+		}
+		assignedIDs := make([]uintn.UintN, len(ids))
+		for i, raw := range ids {
+			id, err := uintn.FromLEBytes(raw.GetRaw())
 			if err != nil {
-				c.logger.Error("Failed to convert assigned ID bytes to UintN", "writeID", writeID, "error", err)
-				panic(err)
+				return nil, fmt.Errorf("%w: invalid entry ID: %v", ErrInvalidResponse, err)
 			}
 			assignedIDs[i] = id
-		}
-		c.logger.Debug("EnqueuePack successful", "writeID", writeID, "assignedCount", len(assignedIDs))
-		if len(assignedIDs) != len(data) {
-			c.logger.Warn("EnqueuePack returned fewer IDs than packets sent", "writeID", writeID, "expectedCount", len(data), "actualCount", len(assignedIDs))
-			return assignedIDs, errors.New("server returned fewer IDs than packets sent")
 		}
 		return assignedIDs, nil
 	case pb.WriteResponse_WR_SERVER_ERROR:
@@ -243,22 +169,7 @@ func (c *client) ReadFromTail(queueID string, offset uintn.UintN, limit uint64, 
 
 func (c *client) read(queueID string, createReq func(readId uint64) *pb.ClientRequest, bufSize uint) *QueueRead {
 	streamUUID := uuid.New()
-	qr := &QueueRead{
-		Id:   streamUUID,
-		Data: make(chan StreamEntry), // Unbuffered, will be replaced if bufSize > 0
-	}
-
-	c.mu.Lock()
-	connected := c.connected
-	setupDone := c.setupDone
-	c.mu.Unlock()
-
-	if !connected || !setupDone {
-		qr.Err = ErrNotConnected
-		close(qr.Data)
-		return qr
-	}
-
+	qr := &QueueRead{Id: streamUUID, Data: make(chan StreamEntry, max(1, bufSize))}
 	readID := c.nextReadID.Add(1)
 	c.logger.Debug("Initiating Read operation", "readID", readID, "streamUUID", streamUUID.String(), "queueID", queueID, "bufSize", bufSize)
 
@@ -268,27 +179,16 @@ func (c *client) read(queueID string, createReq func(readId uint64) *pb.ClientRe
 	c.pendingReads[readID] = serverResponseChan
 	c.pendingReadsMu.Unlock()
 
-	actualBufSize := 1 // Default to 1 if bufSize is 0, to prevent blocking on send if unbuffered
-	if bufSize > 0 {
-		actualBufSize = int(bufSize)
-	}
-	// Replace the initial unbuffered channel with one of the correct size
-	qr.Data = make(chan StreamEntry, actualBufSize)
-
 	request := createReq(readID)
 
-	select {
-	case c.c2s <- request:
-		c.logger.Debug("Read request sent to c2s buffer", "readID", readID)
-	default:
+	done, err := c.submit(request)
+	if err != nil {
 		c.pendingReadsMu.Lock()
 		delete(c.pendingReads, readID)
 		c.pendingReadsMu.Unlock()
-		close(serverResponseChan) // Clean up the created channel
 
-		qr.Err = ErrBufferFull
+		qr.Err = err
 		close(qr.Data)
-		c.logger.Warn("Read request failed, client c2s buffer full", "readID", readID)
 		return qr
 	}
 
@@ -301,11 +201,8 @@ func (c *client) read(queueID string, createReq func(readId uint64) *pb.ClientRe
 			delete(c.pendingReads, readID)
 			c.pendingReadsMu.Unlock()
 
-			close(qr.Data)            // Always close the data channel
-			close(serverResponseChan) // Always close the server response channel
-
-			qr.Err = finalError // Set the final error status
-
+			qr.Err = finalError
+			close(qr.Data)
 			c.logger.Debug(fmt.Sprintf("Read stream goroutine finished and cleaned up, total reads: %d", readedCount), "readID", readID, "streamUUID", streamUUID.String(), "error", finalError)
 		}()
 
@@ -317,7 +214,15 @@ func (c *client) read(queueID string, createReq func(readId uint64) *pb.ClientRe
 		}
 
 		// Phase 1: Wait for RR_START or an immediate error
-		initialResponseReader, ok := <-serverResponseChan
+		nextResponse := func() (*pb.ServerResponseReader, bool) {
+			select {
+			case r := <-serverResponseChan:
+				return r, true
+			case <-done:
+				return nil, false
+			}
+		}
+		initialResponseReader, ok := nextResponse()
 		if !ok || initialResponseReader == nil {
 			setFinalError(ErrReadStreamClosed)
 			return
@@ -349,7 +254,7 @@ func (c *client) read(queueID string, createReq func(readId uint64) *pb.ClientRe
 
 		// Phase 2: Stream entries
 		for {
-			responseReader, streamOk := <-serverResponseChan
+			responseReader, streamOk := nextResponse()
 			if !streamOk || responseReader == nil {
 				setFinalError(ErrReadStreamClosed)
 				return
@@ -387,7 +292,12 @@ func (c *client) read(queueID string, createReq func(readId uint64) *pb.ClientRe
 					Data:       data,
 					DataSource: readResp.GetDataSource(),
 				}
-				qr.Data <- entry
+				select {
+				case qr.Data <- entry:
+				case <-done:
+					setFinalError(ErrReadStreamClosed)
+					return
+				}
 
 			case pb.ReadResponse_RR_END:
 				c.logger.Debug("Read stream finished (RR_END received)", "readID", readID, "streamUUID", streamUUID.String())
@@ -428,7 +338,12 @@ func (c *client) Follow(queueID string, target chan<- StreamEntry) <-chan error 
 		res := c.ReadFromTail(queueID, uintn.FromU8(0), 0, 1, 1)
 
 		for entry := range res.Data {
-			target <- entry
+			select {
+			case target <- entry:
+			case <-c.ctx.Done():
+				errChan <- ErrConnectionClosed
+				return
+			}
 		}
 
 		if res.Err != nil {

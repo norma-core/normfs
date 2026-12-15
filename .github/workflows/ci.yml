@@ -183,6 +183,20 @@ jobs:
       - name: Test server CLI options
         run: cargo test --locked -p normfs --features server-bin --bin normfs-server
 
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: normfs_go/go.mod
+          cache-dependency-path: |
+            normfs_go/go.sum
+            normfs_go/bench/go.sum
+      - name: Test the Go client against the Mesh-only server
+        run: |
+          cargo build --locked -p normfs --features server-bin --bin normfs-server
+          export NORMFS_SERVER="$PWD/target/debug/normfs-server"
+          CGO_ENABLED=0 go vet ./normfs_go/... ./normfs_go/bench/...
+          CGO_ENABLED=0 go test -count=1 ./normfs_go/... ./normfs_go/bench/...
+          go test -race -count=1 ./normfs_go/...
+
   arm64-tests:
     name: Linux arm64 (tests, native)
     runs-on: ubuntu-24.04-arm

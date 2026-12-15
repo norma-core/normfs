@@ -1,4 +1,14 @@
+github.com/cloudflare/circl v1.6.5 h1:O64F26HEqNhznd/hrC5KZXVKYuKM2rx4deZDTc4ihQA=
+github.com/cloudflare/circl v1.6.5/go.mod h1:h5LNyxAc5nTue9DS5jT+48en2PSDYt3zdGnz5OstK6c=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
-github.com/norma-core/norma-core/shared/gremlin_go v0.0.0-20260213171720-ca7c2eed0f31 h1:+P+VJnC6jlBjSE/SS7GOBqDNGWxOjuY3DMTimxUstz8=
-github.com/norma-core/norma-core/shared/gremlin_go v0.0.0-20260213171720-ca7c2eed0f31/go.mod h1:GjIWNraGOkatJCiWYLIdI8VWkf1uSZWJJP8cSbQQhg8=
+github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
+github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+github.com/norma-core/ncmesh/src/shared/meshgo v0.0.0-20261215100828-51849132a955 h1:KwDvtTbIrfAziKRy1N2oELKtYhWGj6kVzz6PNGw3kJA=
+github.com/norma-core/ncmesh/src/shared/meshgo v0.0.0-20261215100828-51849132a955/go.mod h1:CwdFuAGSuMQZs2ucLa0Xe0ay2dgXeKrnVI9QY0Dds5U=
+github.com/norma-core/norma-core/shared/gremlin_go v0.0.0-20261203160728-78dd9f3774f1 h1:HZT7Qp+Yy8HxtYxM+B0/KmprbugU2m0Qhtfj4Uj3dyc=
+github.com/norma-core/norma-core/shared/gremlin_go v0.0.0-20261203160728-78dd9f3774f1/go.mod h1:GjIWNraGOkatJCiWYLIdI8VWkf1uSZWJJP8cSbQQhg8=
+golang.org/x/crypto v0.59.0 h1:xS2jhqYbzNrpvkWP2YTDf4TJwBy3ykR03i8vFDxEc7c=
+golang.org/x/crypto v0.59.0/go.mod h1:veDyUwATGs3c+vN3VfTbzViMGXeTBk3WyhBOkn+F/4U=
+golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
+golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=

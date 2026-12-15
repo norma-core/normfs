@@ -143,11 +143,11 @@ func (mc *multiClient) monitorConnections() {
 		mc.mu.RUnlock()
 
 		mc.writeConnMu.Lock()
-		if mc.writeConn == nil || !mc.writeConn.connected || !mc.writeConn.setupDone {
+		if !mc.writeConn.ready() {
 			mc.logger.Warn("Write connection unhealthy, attempting to recreate")
 			if newConn, err := mc.connFactory(); err == nil {
 				if mc.writeConn != nil {
-					mc.writeConn.closeConnectionInternal()
+					mc.writeConn.Close()
 				}
 				mc.writeConn = newConn
 				mc.logger.Info("Write connection recreated successfully")
@@ -159,11 +159,11 @@ func (mc *multiClient) monitorConnections() {
 
 		mc.readConnsMu.Lock()
 		for i := 0; i < numReadConnections; i++ {
-			if mc.readConns[i] == nil || !mc.readConns[i].connected || !mc.readConns[i].setupDone {
+			if !mc.readConns[i].ready() {
 				mc.logger.Warn("Read connection unhealthy, attempting to recreate", "index", i)
 				if newConn, err := mc.connFactory(); err == nil {
 					if mc.readConns[i] != nil {
-						mc.readConns[i].closeConnectionInternal()
+						mc.readConns[i].Close()
 					}
 					mc.readConns[i] = newConn
 					mc.logger.Info("Read connection recreated successfully", "index", i)
@@ -181,7 +181,7 @@ func (mc *multiClient) getWriteConnection() (*client, error) {
 	mc.writeConnMu.RLock()
 	defer mc.writeConnMu.RUnlock()
 
-	if mc.writeConn == nil || !mc.writeConn.connected || !mc.writeConn.setupDone {
+	if !mc.writeConn.ready() {
 		return nil, fmt.Errorf("write connection not available")
 	}
 
@@ -198,7 +198,7 @@ func (mc *multiClient) getReadConnection() (*client, error) {
 	for i := 0; i < numReadConnections; i++ {
 		index := (startIndex + uint32(i)) % numReadConnections
 		conn := mc.readConns[index]
-		if conn != nil && conn.connected && conn.setupDone {
+		if conn.ready() {
 			return conn, nil
 		}
 	}
@@ -329,7 +329,7 @@ func (mc *multiClient) Close() error {
 
 	mc.writeConnMu.Lock()
 	if mc.writeConn != nil {
-		mc.writeConn.closeConnectionInternal()
+		mc.writeConn.Close()
 		mc.writeConn = nil
 	}
 	mc.writeConnMu.Unlock()
@@ -337,7 +337,7 @@ func (mc *multiClient) Close() error {
 	mc.readConnsMu.Lock()
 	for i := 0; i < numReadConnections; i++ {
 		if mc.readConns[i] != nil {
-			mc.readConns[i].closeConnectionInternal()
+			mc.readConns[i].Close()
 			mc.readConns[i] = nil
 		}
 	}
@@ -357,14 +357,14 @@ func (mc *multiClient) GetConnectionStats() ConnectionStats {
 	}
 
 	mc.writeConnMu.RLock()
-	if mc.writeConn != nil && mc.writeConn.connected && mc.writeConn.setupDone {
+	if mc.writeConn.ready() {
 		stats.HealthyWriteConnections = 1
 	}
 	mc.writeConnMu.RUnlock()
 
 	mc.readConnsMu.RLock()
 	for i := 0; i < numReadConnections; i++ {
-		if mc.readConns[i] != nil && mc.readConns[i].connected && mc.readConns[i].setupDone {
+		if mc.readConns[i].ready() {
 			stats.HealthyReadConnections++
 		}
 	}

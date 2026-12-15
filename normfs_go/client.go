@@ -18,20 +18,19 @@ Created by ab, 30.05.2025
 package normfs_go
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	pb "github.com/norma-core/normfs/normfs_go/pb/normfs"
 	"github.com/norma-core/normfs/normfs_go/uintn"
-
-	"log/slog"
 )
 
 const (
@@ -46,7 +45,10 @@ const (
 )
 
 type client struct {
-	addr string
+	ctx    context.Context
+	cancel context.CancelFunc
+	dial   func(context.Context) (net.Conn, error)
+	done   chan struct{}
 
 	mu                      sync.Mutex
 	conn                    net.Conn
@@ -78,91 +80,120 @@ type Client interface {
 	Follow(queueID string, target chan<- StreamEntry) <-chan error
 }
 
-func newClient(initialConn net.Conn, addr string, parentLogger *slog.Logger) (Client, error) {
-	logger := parentLogger.With(
-		"component", "streamsfs-client-internal",
-		"server_addr", addr,
-	)
+func newClient(conn net.Conn, addr string, logger *slog.Logger) (Client, error) {
+	dial := func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	}
+	c, err := startClient(context.Background(), conn, addr, logger, dial)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
 
+func startClient(ctx context.Context, conn net.Conn, addr string, logger *slog.Logger, dial func(context.Context) (net.Conn, error)) (*client, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	life, cancel := context.WithCancel(context.Background())
 	c := &client{
-		addr:          addr,
-		conn:          initialConn,
-		logger:        logger,
-		c2s:           make(chan *pb.ClientRequest, messageChanBuffer),
-		s2c:           make(chan *pb.ServerResponseReader, messageChanBuffer),
+		ctx: life, cancel: cancel, dial: dial,
+		logger:        logger.With("component", "streamsfs-client-internal", "server_addr", addr),
 		pendingWrites: make(map[uint64]chan *pb.ServerResponseReader),
 		pendingReads:  make(map[uint64]chan *pb.ServerResponseReader),
 	}
-
-	c.conn = initialConn
-	c.connected = true
-
-	if err := c.performInitialSetup(); err != nil {
-		logger.Error("Initial protocol setup failed directly in newClient.", "error", err)
-		if c.conn != nil {
-			c.conn.Close()
-		}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	err := c.attach(conn)
+	stop()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		c.Close()
 		return nil, fmt.Errorf("initial client setup failed: %w", err)
 	}
-	logger.Info("Initial client setup successful.")
-
 	c.wg.Add(1)
 	go c.manageConnection()
-
 	return c, nil
+}
+
+// Each connection gets fresh queues. A write whose result was lost must
+// never be submitted again after reconnecting.
+func (c *client) attach(conn net.Conn) error {
+	c.mu.Lock()
+	if err := c.ctx.Err(); err != nil {
+		c.mu.Unlock()
+		conn.Close()
+		return err
+	}
+	c.conn = conn
+	c.connected = true
+	c.setupDone = false
+	c.done = make(chan struct{})
+	c.c2s = make(chan *pb.ClientRequest, messageChanBuffer)
+	c.s2c = make(chan *pb.ServerResponseReader, messageChanBuffer)
+	c.mu.Unlock()
+	return c.performInitialSetup()
+}
+
+func (c *client) Close() error {
+	c.cancel()
+	c.closeConnectionInternal()
+	c.wg.Wait()
+	return nil
 }
 
 func (c *client) manageConnection() {
 	defer c.wg.Done()
-	c.logger.Debug("Client connection manager started")
-
-	for {
-		c.mu.Lock()
-		isConnected := c.connected
-		currentConn := c.conn
-		c.mu.Unlock()
-
-		if !isConnected || currentConn == nil {
-			c.logger.Debug("Attempting to establish connection...")
-			newConn, err := net.DialTimeout("tcp", c.addr, 5*time.Second)
-			if err != nil {
-				c.logger.Error("Connection attempt failed", "error", err)
+	for c.ctx.Err() == nil {
+		var loops sync.WaitGroup
+		loops.Add(4)
+		go c.readLoop(&loops, c.done)
+		go c.writeLoop(&loops, c.done)
+		go c.keepAliveLoop(&loops, c.done)
+		go c.processResponses(&loops, c.done)
+		loops.Wait()
+		for c.ctx.Err() == nil {
+			ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
+			conn, err := c.dial(ctx)
+			cancel()
+			if err == nil {
+				err = c.attach(conn)
+				if err == nil {
+					break
+				}
 				c.closeConnectionInternal()
-				time.Sleep(reconnectDelay)
-				continue
 			}
-			c.logger.Debug("Connection established", "local_addr", newConn.LocalAddr().String(), "remote_addr", newConn.RemoteAddr().String())
-			c.mu.Lock()
-			c.conn = newConn
-			c.connected = true
-			c.setupDone = false
-			c.mu.Unlock()
-		}
-
-		c.mu.Lock()
-		needsInitialSetup := c.connected && !c.setupDone
-		c.mu.Unlock()
-
-		if needsInitialSetup {
-			if err := c.performInitialSetup(); err != nil {
-				c.logger.Error("Protocol setup failed after reconnection, will close connection and retry.", "error", err)
-				time.Sleep(reconnectDelay)
-				continue
+			c.logger.Warn("NormFS reconnect failed", "error", err)
+			select {
+			case <-c.ctx.Done():
+				return
+			case <-time.After(reconnectDelay):
 			}
-			c.logger.Info("Protocol setup successful after reconnection.")
 		}
+	}
+}
 
-		stopConnectionLoops := make(chan struct{})
-		var connActivityWG sync.WaitGroup
+func (c *client) ready() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.connected && c.setupDone
+}
 
-		connActivityWG.Add(4)
-		go c.readLoop(&connActivityWG, stopConnectionLoops)
-		go c.writeLoop(&connActivityWG, stopConnectionLoops)
-		go c.keepAliveLoop(&connActivityWG, stopConnectionLoops)
-		go c.processResponses(&connActivityWG, stopConnectionLoops) // Will be a stub for now
-
-		connActivityWG.Wait()
-		c.logger.Info("Connection activity loops terminated.")
+func (c *client) submit(req *pb.ClientRequest) (<-chan struct{}, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.connected || !c.setupDone {
+		return nil, ErrNotConnected
+	}
+	select {
+	case c.c2s <- req:
+		return c.done, nil
+	default:
+		return nil, ErrBufferFull
 	}
 }
 
@@ -173,7 +204,7 @@ func (c *client) performInitialSetup() error {
 		c.mu.Unlock()
 		err := errors.New("performInitialSetup: no active connection or not connected state")
 		c.logger.Error("Pre-condition failed for performInitialSetup", "error", err)
-		c.handleReadWriteError(err.Error(), err, nil)
+		c.handleReadWriteError(err.Error(), err)
 		return err
 	}
 	c.mu.Unlock()
@@ -181,14 +212,12 @@ func (c *client) performInitialSetup() error {
 	setupReq := &pb.ClientRequest{
 		Setup: &pb.SetupRequest{Version: clientVersion},
 	}
-	setupAttemptStopChan := make(chan struct{})
-	defer c.tryCloseChannel(setupAttemptStopChan)
 
-	if err := c.sendMessageInternal(setupReq, targetConn, setupAttemptStopChan); err != nil {
+	if err := c.sendMessageInternal(setupReq, targetConn); err != nil {
 		return fmt.Errorf("failed to send setup request: %w", err)
 	}
 
-	response, err := c.readMessageWithTimeout(targetConn, setupResponseTimeout, setupAttemptStopChan)
+	response, err := c.readMessageWithTimeout(targetConn, setupResponseTimeout)
 	if err != nil {
 		return fmt.Errorf("failed to read setup response: %w", err)
 	}
@@ -197,31 +226,38 @@ func (c *client) performInitialSetup() error {
 	if setupResp == nil {
 		err = errors.New("received non-setup response during setup phase")
 		c.logger.Error("Protocol error", "error", err)
-		c.handleReadWriteError("performInitialSetup: invalid response", err, setupAttemptStopChan)
+		c.handleReadWriteError("performInitialSetup: invalid response", err)
 		return err
 	}
 
 	if setupResp.GetVersion() != clientVersion {
 		err = errors.New("mismatched versions in SetupResponse")
 		c.logger.Error("Version mismatch", "error", err, "server_version", setupResp.GetVersion(), "client_version", clientVersion)
-		c.handleReadWriteError("performInitialSetup: version mismatch", err, setupAttemptStopChan)
+		c.handleReadWriteError("performInitialSetup: version mismatch", err)
 		return err
 	}
 
+	if err := verifySetupPeer(targetConn.RemoteAddr(), setupResp.GetMeshPeerId()); err != nil {
+		return err
+	}
 	c.mu.Lock()
+	if c.conn == nil || c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return ErrConnectionClosed
+	}
 	c.setupDone = true
 	c.mu.Unlock()
 	c.logger.Info("SetupResponse received and validated", "version", setupResp.GetVersion())
 	return nil
 }
 
-func (c *client) readLoop(wg *sync.WaitGroup, stopConnectionLoops chan struct{}) {
+func (c *client) readLoop(wg *sync.WaitGroup, stopConnectionLoops <-chan struct{}) {
 	defer wg.Done()
 	c.mu.Lock()
 	currentConn := c.conn
 	c.mu.Unlock()
 	if currentConn == nil {
-		c.handleReadWriteError("readLoop: nil connection", errors.New("nil connection at start of readLoop"), stopConnectionLoops)
+		c.handleReadWriteError("readLoop: nil connection", errors.New("nil connection at start of readLoop"))
 		return
 	}
 
@@ -231,7 +267,7 @@ func (c *client) readLoop(wg *sync.WaitGroup, stopConnectionLoops chan struct{})
 			return
 		default:
 		}
-		msg, err := c.readMessageWithTimeout(currentConn, readTimeout, stopConnectionLoops)
+		msg, err := c.readMessageWithTimeout(currentConn, readTimeout)
 		if err != nil {
 			return
 		}
@@ -243,13 +279,13 @@ func (c *client) readLoop(wg *sync.WaitGroup, stopConnectionLoops chan struct{})
 	}
 }
 
-func (c *client) writeLoop(wg *sync.WaitGroup, stopConnectionLoops chan struct{}) {
+func (c *client) writeLoop(wg *sync.WaitGroup, stopConnectionLoops <-chan struct{}) {
 	defer wg.Done()
 	c.mu.Lock()
 	currentConn := c.conn
 	c.mu.Unlock()
 	if currentConn == nil {
-		c.handleReadWriteError("writeLoop: nil connection", errors.New("nil connection at start of writeLoop"), stopConnectionLoops)
+		c.handleReadWriteError("writeLoop: nil connection", errors.New("nil connection at start of writeLoop"))
 		return
 	}
 
@@ -259,17 +295,17 @@ func (c *client) writeLoop(wg *sync.WaitGroup, stopConnectionLoops chan struct{}
 			return
 		case msg, ok := <-c.c2s:
 			if !ok {
-				c.tryCloseChannel(stopConnectionLoops)
+				c.closeConnectionInternal()
 				return
 			}
-			if err := c.sendMessageInternal(msg, currentConn, stopConnectionLoops); err != nil {
+			if err := c.sendMessageInternal(msg, currentConn); err != nil {
 				return
 			}
 		}
 	}
 }
 
-func (c *client) keepAliveLoop(wg *sync.WaitGroup, stopConnectionLoops chan struct{}) {
+func (c *client) keepAliveLoop(wg *sync.WaitGroup, stopConnectionLoops <-chan struct{}) {
 	defer wg.Done()
 	ticker := time.NewTicker(pingInterval)
 	defer ticker.Stop()
@@ -287,7 +323,7 @@ func (c *client) keepAliveLoop(wg *sync.WaitGroup, stopConnectionLoops chan stru
 			c.mu.Unlock()
 			if shouldPing {
 				if connForPing == nil {
-					c.tryCloseChannel(stopConnectionLoops)
+					c.closeConnectionInternal()
 					return
 				}
 				c.sendPing(stopConnectionLoops)
@@ -296,7 +332,7 @@ func (c *client) keepAliveLoop(wg *sync.WaitGroup, stopConnectionLoops chan stru
 	}
 }
 
-func (c *client) sendPing(stopConnectionLoops chan struct{}) {
+func (c *client) sendPing(stopConnectionLoops <-chan struct{}) {
 	select {
 	case <-stopConnectionLoops:
 		return
@@ -315,10 +351,10 @@ func (c *client) sendPing(stopConnectionLoops chan struct{}) {
 	}
 }
 
-func (c *client) sendMessageInternal(req *pb.ClientRequest, conn net.Conn, stopConnectionLoops chan struct{}) error {
+func (c *client) sendMessageInternal(req *pb.ClientRequest, conn net.Conn) error {
 	if conn == nil {
 		err := errors.New("sendMessageInternal: connection is nil")
-		c.handleReadWriteError(err.Error(), err, stopConnectionLoops)
+		c.handleReadWriteError(err.Error(), err)
 		return err
 	}
 	payload := req.Marshal()
@@ -327,18 +363,18 @@ func (c *client) sendMessageInternal(req *pb.ClientRequest, conn net.Conn, stopC
 	binary.LittleEndian.PutUint64(sizeBytes, size)
 
 	if err := conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
-		c.handleReadWriteError("sendMessageInternal: setting write deadline", err, stopConnectionLoops)
+		c.handleReadWriteError("sendMessageInternal: setting write deadline", err)
 		return err
 	}
 	_, err := conn.Write(sizeBytes)
 	if err != nil {
-		c.handleReadWriteError("sendMessageInternal: writing size", err, stopConnectionLoops)
+		c.handleReadWriteError("sendMessageInternal: writing size", err)
 		return err
 	}
 	if size > 0 {
 		_, err = conn.Write(payload)
 		if err != nil {
-			c.handleReadWriteError("sendMessageInternal: writing payload", err, stopConnectionLoops)
+			c.handleReadWriteError("sendMessageInternal: writing payload", err)
 			return err
 		}
 	}
@@ -349,30 +385,30 @@ func (c *client) sendMessageInternal(req *pb.ClientRequest, conn net.Conn, stopC
 	return nil
 }
 
-func (c *client) readMessageWithTimeout(conn net.Conn, timeout time.Duration, stopConnectionLoops chan struct{}) (*pb.ServerResponseReader, error) {
+func (c *client) readMessageWithTimeout(conn net.Conn, timeout time.Duration) (*pb.ServerResponseReader, error) {
 	if conn == nil {
 		err := errors.New("readMessageWithTimeout: connection is nil")
-		c.handleReadWriteError(err.Error(), err, stopConnectionLoops)
+		c.handleReadWriteError(err.Error(), err)
 		return nil, err
 	}
 	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
-		c.handleReadWriteError("readMessageWithTimeout: setting read deadline for size", err, stopConnectionLoops)
+		c.handleReadWriteError("readMessageWithTimeout: setting read deadline for size", err)
 		return nil, err
 	}
 	sizeBytes := make([]byte, 8)
 	_, err := io.ReadFull(conn, sizeBytes)
 	if err != nil {
-		c.handleReadWriteError("readMessageWithTimeout: reading size", err, stopConnectionLoops)
+		c.handleReadWriteError("readMessageWithTimeout: reading size", err)
 		return nil, err
 	}
 	size := binary.LittleEndian.Uint64(sizeBytes)
 	if size > maxMessageSize {
 		err = errors.New("message size exceeds maximum")
-		c.handleReadWriteError(err.Error(), err, stopConnectionLoops)
+		c.handleReadWriteError(err.Error(), err)
 		return nil, err
 	}
 	if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
-		c.handleReadWriteError("readMessageWithTimeout: setting read deadline for payload", err, stopConnectionLoops)
+		c.handleReadWriteError("readMessageWithTimeout: setting read deadline for payload", err)
 		return nil, err
 	}
 	var payload []byte
@@ -380,7 +416,7 @@ func (c *client) readMessageWithTimeout(conn net.Conn, timeout time.Duration, st
 		payload = make([]byte, int(size))
 		_, err = io.ReadFull(conn, payload)
 		if err != nil {
-			c.handleReadWriteError("readMessageWithTimeout: reading payload", err, stopConnectionLoops)
+			c.handleReadWriteError("readMessageWithTimeout: reading payload", err)
 			return nil, err
 		}
 	}
@@ -390,7 +426,7 @@ func (c *client) readMessageWithTimeout(conn net.Conn, timeout time.Duration, st
 	respReader := pb.NewServerResponseReader()
 	if size > 0 {
 		if errUnmarshal := respReader.Unmarshal(payload); errUnmarshal != nil {
-			c.handleReadWriteError("readMessageWithTimeout: unmarshaling payload", errUnmarshal, stopConnectionLoops)
+			c.handleReadWriteError("readMessageWithTimeout: unmarshaling payload", errUnmarshal)
 			return nil, errUnmarshal
 		}
 	}
@@ -399,86 +435,26 @@ func (c *client) readMessageWithTimeout(conn net.Conn, timeout time.Duration, st
 
 func (c *client) closeConnectionInternal() {
 	c.mu.Lock()
-	if c.conn != nil {
-		c.conn.Close()
+	conn := c.conn
+	if conn != nil {
 		c.conn = nil
-		c.logger.Info("Network connection closed internally.")
+		c.connected = false
+		c.setupDone = false
+		close(c.done)
 	}
-	c.connected = false
-	c.setupDone = false
 	c.mu.Unlock()
+	if conn != nil {
+		conn.Close()
+	}
 }
 
-func (c *client) failPendingWrites(reason error) {
-	c.pendingWritesMu.Lock()
-	defer c.pendingWritesMu.Unlock()
-
-	if len(c.pendingWrites) == 0 {
-		return
-	}
-	c.logger.Info("Failing pending writes.", "error", reason, "count", len(c.pendingWrites))
-	for id, ch := range c.pendingWrites {
-		select {
-		case ch <- nil: // Signal error by sending nil
-		default:
-			c.logger.Warn("Could not send error to pending write; channel full or receiver gone.", "writeID", id)
-		}
-		// The Enqueue method's defer is responsible for removing the entry from the map.
-	}
-	// Clear the map after signaling, as Enqueue's defer might not run if the goroutine is blocked.
-	// This ensures the map is clean for a new connection.
-	c.pendingWrites = make(map[uint64]chan *pb.ServerResponseReader)
-}
-
-func (c *client) handleReadWriteError(contextMsg string, err error, stopConnectionLoops chan struct{}) {
-	if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-		c.logger.Warn("Network timeout", "error", err, "context", contextMsg)
-	} else if errors.Is(err, io.EOF) || strings.Contains(err.Error(), "use of closed network connection") || strings.Contains(err.Error(), "broken pipe") {
-		c.logger.Info("Connection closed/EOF/broken pipe", "error", err, "context", contextMsg)
-	} else {
-		c.logger.Error("Network error", "error", err, "context", contextMsg)
-	}
+func (c *client) handleReadWriteError(contextMsg string, err error) {
+	c.logger.Debug("NormFS connection ended", "context", contextMsg, "error", err)
 	c.closeConnectionInternal()
-	c.tryCloseChannel(stopConnectionLoops)
-	connectionError := err
-	if errors.Is(err, io.EOF) {
-		connectionError = errors.New("connection closed")
-	}
-	c.failPendingWrites(connectionError)
-	c.failPendingReads(connectionError)
-}
-
-func (c *client) failPendingReads(reason error) {
-	c.pendingReadsMu.Lock()
-	defer c.pendingReadsMu.Unlock()
-
-	if len(c.pendingReads) == 0 {
-		return
-	}
-	c.logger.Info("Failing pending reads.", "error", reason, "count", len(c.pendingReads))
-	for id, ch := range c.pendingReads {
-		select {
-		case ch <- nil: // Signal error by sending nil
-		default:
-			c.logger.Warn("Could not send error to pending read; channel full or receiver gone.", "readID", id)
-		}
-	}
-	c.pendingReads = make(map[uint64]chan *pb.ServerResponseReader)
-}
-
-func (c *client) tryCloseChannel(ch chan struct{}) {
-	if ch == nil {
-		return
-	}
-	select {
-	case <-ch:
-	default:
-		close(ch)
-	}
 }
 
 // processResponses dispatches incoming server responses to pending write and read channels.
-func (c *client) processResponses(wg *sync.WaitGroup, stopConnectionLoops chan struct{}) {
+func (c *client) processResponses(wg *sync.WaitGroup, stopConnectionLoops <-chan struct{}) {
 	defer wg.Done()
 	defer c.logger.Debug("Process responses loop stopped")
 	c.logger.Debug("Process responses loop started")
@@ -491,7 +467,7 @@ func (c *client) processResponses(wg *sync.WaitGroup, stopConnectionLoops chan s
 		case serverRespReader, ok := <-c.s2c:
 			if !ok {
 				c.logger.Info("s2c channel closed, processResponses exiting.")
-				c.tryCloseChannel(stopConnectionLoops)
+				c.closeConnectionInternal()
 				return
 			}
 			if serverRespReader == nil {
@@ -525,7 +501,11 @@ func (c *client) processResponses(wg *sync.WaitGroup, stopConnectionLoops chan s
 				c.pendingReadsMu.Unlock()
 
 				if ok {
-					ch <- serverRespReader
+					select {
+					case ch <- serverRespReader:
+					case <-stopConnectionLoops:
+						return
+					}
 				} else {
 					// This could happen if a read stream was cancelled or timed out,
 					// and the entry was removed from pendingReads, but messages still arrive from the server.
