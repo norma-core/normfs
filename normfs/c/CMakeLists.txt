@@ -305,6 +305,7 @@ if(FRAMAC)
         normfs_SetupResponse_encode_instance_id_at
         normfs_SetupResponse_encode_instance_id_bytes_at
         normfs_SetupResponse_encode_mesh_peer_id_at
+        normfs_SetupResponse_encode_mesh_status_at
         normfs_SetupResponse_encode_version_at
         normfs_PingRequest_cached_size
         normfs_PingRequest_size
@@ -465,6 +466,7 @@ if(FRAMAC)
         normfs_ReadResponse_reader_init
         normfs_ServerResponse_reader_init
         normfs_SetupResponse_reader_get_version
+        normfs_SetupResponse_reader_get_mesh_status
         normfs_SetupResponse_reader_init
         normfs_WriteResponse_reader_get_result
         normfs_WriteResponse_reader_get_write_id
@@ -543,6 +545,8 @@ if(FRAMAC)
         normfs_connections_Event_encode_measurement_at
         normfs_connections_Event_encode_close_reason_at
         normfs_connections_Event_encode_peer_code_at
+        normfs_connections_Event_encode_active_count_at
+        normfs_connections_Event_encode_startup_id_at
         normfs_connections_Event_encode_at
         normfs_connections_Event_reader_init
         normfs_connections_Event_reader_get_kind
@@ -553,6 +557,7 @@ if(FRAMAC)
         normfs_connections_Event_reader_get_virtual_port
         normfs_connections_Event_reader_get_close_reason
         normfs_connections_Event_reader_get_peer_code
+        normfs_connections_Event_reader_get_active_count
         normfs_wire_span_of
         normfs_wire_repeats
         normfs_connection_size

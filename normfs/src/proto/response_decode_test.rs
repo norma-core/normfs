@@ -32,20 +32,31 @@ fn test_decodes_what_the_encoder_writes() {
 }
 
 #[test]
-fn setup_mesh_peer_id_uses_bytes_field_four() {
+fn setup_preserves_identity_and_reports_unknown_listener_states_as_unspecified() {
     let peer = [0x91; 48];
     let setup = super::Response::Setup {
         version: 1,
         instance_id_bytes: &[],
         instance_id: "",
         mesh_peer_id: &peer,
+        mesh_status: super::MeshStatus::Enabled,
     };
     let mut bytes = vec![0x0a, 52, 0x08, 1, 0x22, 48];
     bytes.extend_from_slice(&peer);
-    assert_eq!(setup.encode().unwrap(), bytes);
     assert_eq!(
-        decode(&bytes).unwrap().setup.unwrap().mesh_peer_id,
-        &peer[..]
+        decode(&bytes).unwrap().setup.unwrap().mesh_status,
+        super::MeshStatus::Unspecified
+    );
+    bytes[1] += 2;
+    bytes.extend_from_slice(&[0x28, 2]);
+    assert_eq!(setup.encode().unwrap(), bytes);
+    let response = decode(&bytes).unwrap().setup.unwrap();
+    assert_eq!(response.mesh_peer_id, &peer[..]);
+    assert_eq!(response.mesh_status, super::MeshStatus::Enabled);
+    *bytes.last_mut().unwrap() = 77;
+    assert_eq!(
+        decode(&bytes).unwrap().setup.unwrap().mesh_status,
+        super::MeshStatus::Unspecified
     );
     bytes[1] -= 1;
     bytes.pop();

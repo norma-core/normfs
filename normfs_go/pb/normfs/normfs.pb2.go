@@ -8,7 +8,7 @@ import gremlin "github.com/norma-core/norma-core/shared/gremlin_go"
 type OffsetType int32
 
 const (
-	OffsetType_OT_ABSOLUTE OffsetType = 0
+	OffsetType_OT_ABSOLUTE        OffsetType = 0
 	OffsetType_OT_SHIFT_FROM_TAIL OffsetType = 1
 )
 
@@ -23,10 +23,31 @@ func (e OffsetType) String() string {
 	}
 }
 
+type MeshStatus int32
+
+const (
+	MeshStatus_MS_UNSPECIFIED MeshStatus = 0
+	MeshStatus_MS_DISABLED    MeshStatus = 1
+	MeshStatus_MS_ENABLED     MeshStatus = 2
+)
+
+func (e MeshStatus) String() string {
+	switch e {
+	case MeshStatus_MS_UNSPECIFIED:
+		return "MS_UNSPECIFIED"
+	case MeshStatus_MS_DISABLED:
+		return "MS_DISABLED"
+	case MeshStatus_MS_ENABLED:
+		return "MS_ENABLED"
+	default:
+		return ""
+	}
+}
+
 type WriteResponse_Result int32
 
 const (
-	WriteResponse_WR_DONE WriteResponse_Result = 0
+	WriteResponse_WR_DONE         WriteResponse_Result = 0
 	WriteResponse_WR_SERVER_ERROR WriteResponse_Result = 1
 )
 
@@ -62,12 +83,12 @@ func (e Encoding) String() string {
 type ReadResponse_Result int32
 
 const (
-	ReadResponse_RR_START ReadResponse_Result = 0
-	ReadResponse_RR_ENTRY ReadResponse_Result = 1
-	ReadResponse_RR_END ReadResponse_Result = 2
+	ReadResponse_RR_START           ReadResponse_Result = 0
+	ReadResponse_RR_ENTRY           ReadResponse_Result = 1
+	ReadResponse_RR_END             ReadResponse_Result = 2
 	ReadResponse_RR_QUEUE_NOT_FOUND ReadResponse_Result = 3
-	ReadResponse_RR_NOT_FOUND ReadResponse_Result = 4
-	ReadResponse_RR_SERVER_ERROR ReadResponse_Result = 5
+	ReadResponse_RR_NOT_FOUND       ReadResponse_Result = 4
+	ReadResponse_RR_SERVER_ERROR    ReadResponse_Result = 5
 )
 
 func (e ReadResponse_Result) String() string {
@@ -92,11 +113,11 @@ func (e ReadResponse_Result) String() string {
 type ReadResponse_DataSource int32
 
 const (
-	ReadResponse_DS_NONE ReadResponse_DataSource = 0
-	ReadResponse_DS_CLOUD ReadResponse_DataSource = 1
+	ReadResponse_DS_NONE       ReadResponse_DataSource = 0
+	ReadResponse_DS_CLOUD      ReadResponse_DataSource = 1
 	ReadResponse_DS_DISK_STORE ReadResponse_DataSource = 2
-	ReadResponse_DS_DISK_WAL ReadResponse_DataSource = 3
-	ReadResponse_DS_MEMORY ReadResponse_DataSource = 4
+	ReadResponse_DS_DISK_WAL   ReadResponse_DataSource = 3
+	ReadResponse_DS_MEMORY     ReadResponse_DataSource = 4
 )
 
 func (e ReadResponse_DataSource) String() string {
@@ -118,28 +139,28 @@ func (e ReadResponse_DataSource) String() string {
 
 const (
 	wireClientRequest_Setup gremlin.ProtoWireNumber = 1
-	wireClientRequest_Ping gremlin.ProtoWireNumber = 2
+	wireClientRequest_Ping  gremlin.ProtoWireNumber = 2
 	wireClientRequest_Write gremlin.ProtoWireNumber = 10
-	wireClientRequest_Read gremlin.ProtoWireNumber = 11
+	wireClientRequest_Read  gremlin.ProtoWireNumber = 11
 )
 
 type ClientRequestReader struct {
 	buf *gremlin.Reader
 
-	dataSetup     *SetupRequestReader
-	dataPing     *PingRequestReader
-	dataWrite     *WriteRequestReader
-	dataRead     *ReadRequestReader
+	dataSetup *SetupRequestReader
+	dataPing  *PingRequestReader
+	dataWrite *WriteRequestReader
+	dataRead  *ReadRequestReader
 
-	offsetSetup   int
-	offsetPing   int
-	offsetWrite   int
-	offsetRead   int
+	offsetSetup int
+	offsetPing  int
+	offsetWrite int
+	offsetRead  int
 
-	parsedSetup   bool
-	parsedPing   bool
-	parsedWrite   bool
-	parsedRead   bool
+	parsedSetup bool
+	parsedPing  bool
+	parsedWrite bool
+	parsedRead  bool
 }
 
 func NewClientRequestReader() *ClientRequestReader {
@@ -158,7 +179,7 @@ func (m *ClientRequestReader) readSetup() *SetupRequestReader {
 		return m.dataSetup
 	}
 	wOffset := m.offsetSetup
-	
+
 	var entry *SetupRequestReader
 	if wOffset > 0 {
 		var entryData = m.buf.ReadBytes(wOffset)
@@ -167,7 +188,7 @@ func (m *ClientRequestReader) readSetup() *SetupRequestReader {
 			entry.Unmarshal(entryData)
 		}
 	}
-	
+
 	m.dataSetup = entry
 	m.parsedSetup = true
 	return entry
@@ -185,7 +206,7 @@ func (m *ClientRequestReader) readPing() *PingRequestReader {
 		return m.dataPing
 	}
 	wOffset := m.offsetPing
-	
+
 	var entry *PingRequestReader
 	if wOffset > 0 {
 		var entryData = m.buf.ReadBytes(wOffset)
@@ -194,7 +215,7 @@ func (m *ClientRequestReader) readPing() *PingRequestReader {
 			entry.Unmarshal(entryData)
 		}
 	}
-	
+
 	m.dataPing = entry
 	m.parsedPing = true
 	return entry
@@ -212,7 +233,7 @@ func (m *ClientRequestReader) readWrite() *WriteRequestReader {
 		return m.dataWrite
 	}
 	wOffset := m.offsetWrite
-	
+
 	var entry *WriteRequestReader
 	if wOffset > 0 {
 		var entryData = m.buf.ReadBytes(wOffset)
@@ -221,7 +242,7 @@ func (m *ClientRequestReader) readWrite() *WriteRequestReader {
 			entry.Unmarshal(entryData)
 		}
 	}
-	
+
 	m.dataWrite = entry
 	m.parsedWrite = true
 	return entry
@@ -239,7 +260,7 @@ func (m *ClientRequestReader) readRead() *ReadRequestReader {
 		return m.dataRead
 	}
 	wOffset := m.offsetRead
-	
+
 	var entry *ReadRequestReader
 	if wOffset > 0 {
 		var entryData = m.buf.ReadBytes(wOffset)
@@ -248,7 +269,7 @@ func (m *ClientRequestReader) readRead() *ReadRequestReader {
 			entry.Unmarshal(entryData)
 		}
 	}
-	
+
 	m.dataRead = entry
 	m.parsedRead = true
 	return entry
@@ -336,10 +357,10 @@ func (s *ClientRequestReader) SourceBytes() []byte {
 }
 
 type ClientRequest struct {
-	Setup	*SetupRequest	`json:"setup,omitempty"`
-	Ping	*PingRequest	`json:"ping,omitempty"`
-	Write	*WriteRequest	`json:"write,omitempty"`
-	Read	*ReadRequest	`json:"read,omitempty"`
+	Setup *SetupRequest `json:"setup,omitempty"`
+	Ping  *PingRequest  `json:"ping,omitempty"`
+	Write *WriteRequest `json:"write,omitempty"`
+	Read  *ReadRequest  `json:"read,omitempty"`
 }
 
 func (s *ClientRequest) Marshal() []byte {
@@ -413,7 +434,7 @@ func (s *ClientRequest) XXX_PbContentSize() int {
 		var entrySize = 0
 		entrySize = s.Setup.XXX_PbContentSize()
 		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireClientRequest_Setup)
-		
+
 		size += entrySize
 	}
 
@@ -421,7 +442,7 @@ func (s *ClientRequest) XXX_PbContentSize() int {
 		var entrySize = 0
 		entrySize = s.Ping.XXX_PbContentSize()
 		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireClientRequest_Ping)
-		
+
 		size += entrySize
 	}
 
@@ -429,7 +450,7 @@ func (s *ClientRequest) XXX_PbContentSize() int {
 		var entrySize = 0
 		entrySize = s.Write.XXX_PbContentSize()
 		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireClientRequest_Write)
-		
+
 		size += entrySize
 	}
 
@@ -437,7 +458,7 @@ func (s *ClientRequest) XXX_PbContentSize() int {
 		var entrySize = 0
 		entrySize = s.Read.XXX_PbContentSize()
 		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireClientRequest_Read)
-		
+
 		size += entrySize
 	}
 
@@ -446,28 +467,28 @@ func (s *ClientRequest) XXX_PbContentSize() int {
 
 const (
 	wireServerResponse_Setup gremlin.ProtoWireNumber = 1
-	wireServerResponse_Ping gremlin.ProtoWireNumber = 2
+	wireServerResponse_Ping  gremlin.ProtoWireNumber = 2
 	wireServerResponse_Write gremlin.ProtoWireNumber = 10
-	wireServerResponse_Read gremlin.ProtoWireNumber = 11
+	wireServerResponse_Read  gremlin.ProtoWireNumber = 11
 )
 
 type ServerResponseReader struct {
 	buf *gremlin.Reader
 
-	dataSetup     *SetupResponseReader
-	dataPing     *PingResponseReader
-	dataWrite     *WriteResponseReader
-	dataRead     *ReadResponseReader
+	dataSetup *SetupResponseReader
+	dataPing  *PingResponseReader
+	dataWrite *WriteResponseReader
+	dataRead  *ReadResponseReader
 
-	offsetSetup   int
-	offsetPing   int
-	offsetWrite   int
-	offsetRead   int
+	offsetSetup int
+	offsetPing  int
+	offsetWrite int
+	offsetRead  int
 
-	parsedSetup   bool
-	parsedPing   bool
-	parsedWrite   bool
-	parsedRead   bool
+	parsedSetup bool
+	parsedPing  bool
+	parsedWrite bool
+	parsedRead  bool
 }
 
 func NewServerResponseReader() *ServerResponseReader {
@@ -486,7 +507,7 @@ func (m *ServerResponseReader) readSetup() *SetupResponseReader {
 		return m.dataSetup
 	}
 	wOffset := m.offsetSetup
-	
+
 	var entry *SetupResponseReader
 	if wOffset > 0 {
 		var entryData = m.buf.ReadBytes(wOffset)
@@ -495,7 +516,7 @@ func (m *ServerResponseReader) readSetup() *SetupResponseReader {
 			entry.Unmarshal(entryData)
 		}
 	}
-	
+
 	m.dataSetup = entry
 	m.parsedSetup = true
 	return entry
@@ -513,7 +534,7 @@ func (m *ServerResponseReader) readPing() *PingResponseReader {
 		return m.dataPing
 	}
 	wOffset := m.offsetPing
-	
+
 	var entry *PingResponseReader
 	if wOffset > 0 {
 		var entryData = m.buf.ReadBytes(wOffset)
@@ -522,7 +543,7 @@ func (m *ServerResponseReader) readPing() *PingResponseReader {
 			entry.Unmarshal(entryData)
 		}
 	}
-	
+
 	m.dataPing = entry
 	m.parsedPing = true
 	return entry
@@ -540,7 +561,7 @@ func (m *ServerResponseReader) readWrite() *WriteResponseReader {
 		return m.dataWrite
 	}
 	wOffset := m.offsetWrite
-	
+
 	var entry *WriteResponseReader
 	if wOffset > 0 {
 		var entryData = m.buf.ReadBytes(wOffset)
@@ -549,7 +570,7 @@ func (m *ServerResponseReader) readWrite() *WriteResponseReader {
 			entry.Unmarshal(entryData)
 		}
 	}
-	
+
 	m.dataWrite = entry
 	m.parsedWrite = true
 	return entry
@@ -567,7 +588,7 @@ func (m *ServerResponseReader) readRead() *ReadResponseReader {
 		return m.dataRead
 	}
 	wOffset := m.offsetRead
-	
+
 	var entry *ReadResponseReader
 	if wOffset > 0 {
 		var entryData = m.buf.ReadBytes(wOffset)
@@ -576,7 +597,7 @@ func (m *ServerResponseReader) readRead() *ReadResponseReader {
 			entry.Unmarshal(entryData)
 		}
 	}
-	
+
 	m.dataRead = entry
 	m.parsedRead = true
 	return entry
@@ -664,10 +685,10 @@ func (s *ServerResponseReader) SourceBytes() []byte {
 }
 
 type ServerResponse struct {
-	Setup	*SetupResponse	`json:"setup,omitempty"`
-	Ping	*PingResponse	`json:"ping,omitempty"`
-	Write	*WriteResponse	`json:"write,omitempty"`
-	Read	*ReadResponse	`json:"read,omitempty"`
+	Setup *SetupResponse `json:"setup,omitempty"`
+	Ping  *PingResponse  `json:"ping,omitempty"`
+	Write *WriteResponse `json:"write,omitempty"`
+	Read  *ReadResponse  `json:"read,omitempty"`
 }
 
 func (s *ServerResponse) Marshal() []byte {
@@ -741,7 +762,7 @@ func (s *ServerResponse) XXX_PbContentSize() int {
 		var entrySize = 0
 		entrySize = s.Setup.XXX_PbContentSize()
 		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireServerResponse_Setup)
-		
+
 		size += entrySize
 	}
 
@@ -749,7 +770,7 @@ func (s *ServerResponse) XXX_PbContentSize() int {
 		var entrySize = 0
 		entrySize = s.Ping.XXX_PbContentSize()
 		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireServerResponse_Ping)
-		
+
 		size += entrySize
 	}
 
@@ -757,7 +778,7 @@ func (s *ServerResponse) XXX_PbContentSize() int {
 		var entrySize = 0
 		entrySize = s.Write.XXX_PbContentSize()
 		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireServerResponse_Write)
-		
+
 		size += entrySize
 	}
 
@@ -765,7 +786,7 @@ func (s *ServerResponse) XXX_PbContentSize() int {
 		var entrySize = 0
 		entrySize = s.Read.XXX_PbContentSize()
 		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireServerResponse_Read)
-		
+
 		size += entrySize
 	}
 
@@ -779,11 +800,11 @@ const (
 type IdReader struct {
 	buf *gremlin.Reader
 
-	dataRaw     []byte
+	dataRaw []byte
 
-	offsetRaw   int
+	offsetRaw int
 
-	parsedRaw   bool
+	parsedRaw bool
 }
 
 func NewIdReader() *IdReader {
@@ -802,12 +823,12 @@ func (m *IdReader) readRaw() []byte {
 		return m.dataRaw
 	}
 	wOffset := m.offsetRaw
-	
+
 	var entry []byte
 	if wOffset > 0 {
 		entry = m.buf.ReadBytes(wOffset)
 	}
-	
+
 	m.dataRaw = entry
 	m.parsedRaw = true
 	return entry
@@ -854,7 +875,7 @@ func (s *IdReader) SourceBytes() []byte {
 }
 
 type Id struct {
-	Raw	[]byte	`json:"raw,omitempty"`
+	Raw []byte `json:"raw,omitempty"`
 }
 
 func (s *Id) Marshal() []byte {
@@ -908,24 +929,24 @@ func (s *Id) XXX_PbContentSize() int {
 
 const (
 	wireStamp_MonotonicStampNs gremlin.ProtoWireNumber = 1
-	wireStamp_LocalStampNs gremlin.ProtoWireNumber = 2
-	wireStamp_AppStartId gremlin.ProtoWireNumber = 3
+	wireStamp_LocalStampNs     gremlin.ProtoWireNumber = 2
+	wireStamp_AppStartId       gremlin.ProtoWireNumber = 3
 )
 
 type StampReader struct {
 	buf *gremlin.Reader
 
-	dataMonotonicStampNs     uint64
+	dataMonotonicStampNs uint64
 	dataLocalStampNs     uint64
-	dataAppStartId     uint64
+	dataAppStartId       uint64
 
-	offsetMonotonicStampNs   int
-	offsetLocalStampNs   int
-	offsetAppStartId   int
+	offsetMonotonicStampNs int
+	offsetLocalStampNs     int
+	offsetAppStartId       int
 
-	parsedMonotonicStampNs   bool
-	parsedLocalStampNs   bool
-	parsedAppStartId   bool
+	parsedMonotonicStampNs bool
+	parsedLocalStampNs     bool
+	parsedAppStartId       bool
 }
 
 func NewStampReader() *StampReader {
@@ -944,12 +965,12 @@ func (m *StampReader) readMonotonicStampNs() uint64 {
 		return m.dataMonotonicStampNs
 	}
 	wOffset := m.offsetMonotonicStampNs
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataMonotonicStampNs = entry
 	m.parsedMonotonicStampNs = true
 	return entry
@@ -967,12 +988,12 @@ func (m *StampReader) readLocalStampNs() uint64 {
 		return m.dataLocalStampNs
 	}
 	wOffset := m.offsetLocalStampNs
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataLocalStampNs = entry
 	m.parsedLocalStampNs = true
 	return entry
@@ -990,12 +1011,12 @@ func (m *StampReader) readAppStartId() uint64 {
 		return m.dataAppStartId
 	}
 	wOffset := m.offsetAppStartId
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataAppStartId = entry
 	m.parsedAppStartId = true
 	return entry
@@ -1048,9 +1069,9 @@ func (s *StampReader) SourceBytes() []byte {
 }
 
 type Stamp struct {
-	MonotonicStampNs	uint64	`json:"monotonic_stamp_ns,omitempty"`
-	LocalStampNs	uint64	`json:"local_stamp_ns,omitempty"`
-	AppStartId	uint64	`json:"app_start_id,omitempty"`
+	MonotonicStampNs uint64 `json:"monotonic_stamp_ns,omitempty"`
+	LocalStampNs     uint64 `json:"local_stamp_ns,omitempty"`
+	AppStartId       uint64 `json:"app_start_id,omitempty"`
 }
 
 func (s *Stamp) Marshal() []byte {
@@ -1122,21 +1143,21 @@ func (s *Stamp) XXX_PbContentSize() int {
 }
 
 const (
-	wireOffset_Id gremlin.ProtoWireNumber = 1
+	wireOffset_Id   gremlin.ProtoWireNumber = 1
 	wireOffset_Type gremlin.ProtoWireNumber = 2
 )
 
 type OffsetReader struct {
 	buf *gremlin.Reader
 
-	dataId     *IdReader
-	dataType     OffsetType
+	dataId   *IdReader
+	dataType OffsetType
 
 	offsetId   int
-	offsetType   int
+	offsetType int
 
 	parsedId   bool
-	parsedType   bool
+	parsedType bool
 }
 
 func NewOffsetReader() *OffsetReader {
@@ -1155,7 +1176,7 @@ func (m *OffsetReader) readId() *IdReader {
 		return m.dataId
 	}
 	wOffset := m.offsetId
-	
+
 	var entry *IdReader
 	if wOffset > 0 {
 		var entryData = m.buf.ReadBytes(wOffset)
@@ -1164,7 +1185,7 @@ func (m *OffsetReader) readId() *IdReader {
 			entry.Unmarshal(entryData)
 		}
 	}
-	
+
 	m.dataId = entry
 	m.parsedId = true
 	return entry
@@ -1182,13 +1203,13 @@ func (m *OffsetReader) readType() OffsetType {
 		return m.dataType
 	}
 	wOffset := m.offsetType
-	
+
 	var entry OffsetType
 	if wOffset > 0 {
 		rawEntry := m.buf.ReadInt32(wOffset)
 		entry = OffsetType(rawEntry)
 	}
-	
+
 	m.dataType = entry
 	m.parsedType = true
 	return entry
@@ -1246,8 +1267,8 @@ func (s *OffsetReader) SourceBytes() []byte {
 }
 
 type Offset struct {
-	Id	*Id	`json:"id,omitempty"`
-	Type	OffsetType	`json:"type,omitempty"`
+	Id   *Id        `json:"id,omitempty"`
+	Type OffsetType `json:"type,omitempty"`
 }
 
 func (s *Offset) Marshal() []byte {
@@ -1301,7 +1322,7 @@ func (s *Offset) XXX_PbContentSize() int {
 		var entrySize = 0
 		entrySize = s.Id.XXX_PbContentSize()
 		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireOffset_Id)
-		
+
 		size += entrySize
 	}
 
@@ -1321,11 +1342,11 @@ const (
 type SetupRequestReader struct {
 	buf *gremlin.Reader
 
-	dataVersion     uint64
+	dataVersion uint64
 
-	offsetVersion   int
+	offsetVersion int
 
-	parsedVersion   bool
+	parsedVersion bool
 }
 
 func NewSetupRequestReader() *SetupRequestReader {
@@ -1344,12 +1365,12 @@ func (m *SetupRequestReader) readVersion() uint64 {
 		return m.dataVersion
 	}
 	wOffset := m.offsetVersion
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataVersion = entry
 	m.parsedVersion = true
 	return entry
@@ -1396,7 +1417,7 @@ func (s *SetupRequestReader) SourceBytes() []byte {
 }
 
 type SetupRequest struct {
-	Version	uint64	`json:"version,omitempty"`
+	Version uint64 `json:"version,omitempty"`
 }
 
 func (s *SetupRequest) Marshal() []byte {
@@ -1448,29 +1469,33 @@ func (s *SetupRequest) XXX_PbContentSize() int {
 }
 
 const (
-	wireSetupResponse_Version gremlin.ProtoWireNumber = 1
+	wireSetupResponse_Version         gremlin.ProtoWireNumber = 1
 	wireSetupResponse_InstanceIdBytes gremlin.ProtoWireNumber = 2
-	wireSetupResponse_InstanceId gremlin.ProtoWireNumber = 3
-	wireSetupResponse_MeshPeerId gremlin.ProtoWireNumber = 4
+	wireSetupResponse_InstanceId      gremlin.ProtoWireNumber = 3
+	wireSetupResponse_MeshPeerId      gremlin.ProtoWireNumber = 4
+	wireSetupResponse_MeshStatus      gremlin.ProtoWireNumber = 5
 )
 
 type SetupResponseReader struct {
 	buf *gremlin.Reader
 
-	dataVersion     uint64
-	dataInstanceIdBytes     []byte
-	dataInstanceId     string
-	dataMeshPeerId     []byte
+	dataVersion         uint64
+	dataInstanceIdBytes []byte
+	dataInstanceId      string
+	dataMeshPeerId      []byte
+	dataMeshStatus      MeshStatus
 
-	offsetVersion   int
-	offsetInstanceIdBytes   int
-	offsetInstanceId   int
-	offsetMeshPeerId   int
+	offsetVersion         int
+	offsetInstanceIdBytes int
+	offsetInstanceId      int
+	offsetMeshPeerId      int
+	offsetMeshStatus      int
 
-	parsedVersion   bool
-	parsedInstanceIdBytes   bool
-	parsedInstanceId   bool
-	parsedMeshPeerId   bool
+	parsedVersion         bool
+	parsedInstanceIdBytes bool
+	parsedInstanceId      bool
+	parsedMeshPeerId      bool
+	parsedMeshStatus      bool
 }
 
 func NewSetupResponseReader() *SetupResponseReader {
@@ -1489,12 +1514,12 @@ func (m *SetupResponseReader) readVersion() uint64 {
 		return m.dataVersion
 	}
 	wOffset := m.offsetVersion
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataVersion = entry
 	m.parsedVersion = true
 	return entry
@@ -1512,12 +1537,12 @@ func (m *SetupResponseReader) readInstanceIdBytes() []byte {
 		return m.dataInstanceIdBytes
 	}
 	wOffset := m.offsetInstanceIdBytes
-	
+
 	var entry []byte
 	if wOffset > 0 {
 		entry = m.buf.ReadBytes(wOffset)
 	}
-	
+
 	m.dataInstanceIdBytes = entry
 	m.parsedInstanceIdBytes = true
 	return entry
@@ -1535,12 +1560,12 @@ func (m *SetupResponseReader) readInstanceId() string {
 		return m.dataInstanceId
 	}
 	wOffset := m.offsetInstanceId
-	
+
 	var entry string
 	if wOffset > 0 {
 		entry = m.buf.ReadString(wOffset)
 	}
-	
+
 	m.dataInstanceId = entry
 	m.parsedInstanceId = true
 	return entry
@@ -1569,6 +1594,30 @@ func (m *SetupResponseReader) readMeshPeerId() []byte {
 	return entry
 }
 
+func (m *SetupResponseReader) GetMeshStatus() MeshStatus {
+	if m == nil {
+		return 0
+	}
+	return m.readMeshStatus()
+}
+
+func (m *SetupResponseReader) readMeshStatus() MeshStatus {
+	if m.parsedMeshStatus {
+		return m.dataMeshStatus
+	}
+	wOffset := m.offsetMeshStatus
+
+	var entry MeshStatus
+	if wOffset > 0 {
+		rawEntry := m.buf.ReadInt32(wOffset)
+		entry = MeshStatus(rawEntry)
+	}
+
+	m.dataMeshStatus = entry
+	m.parsedMeshStatus = true
+	return entry
+}
+
 func (m *SetupResponseReader) Unmarshal(data []byte) error {
 	m.buf = gremlin.NewReader(data)
 	offset := 0
@@ -1588,6 +1637,8 @@ func (m *SetupResponseReader) Unmarshal(data []byte) error {
 			m.offsetInstanceId = offset
 		case wireSetupResponse_MeshPeerId:
 			m.offsetMeshPeerId = offset
+		case wireSetupResponse_MeshStatus:
+			m.offsetMeshStatus = offset
 		}
 
 		offset, err = m.buf.SkipData(offset, wire)
@@ -1607,6 +1658,7 @@ func (m *SetupResponseReader) ToStruct() *SetupResponse {
 	res.InstanceIdBytes = m.GetInstanceIdBytes()
 	res.InstanceId = m.GetInstanceId()
 	res.MeshPeerId = m.GetMeshPeerId()
+	res.MeshStatus = m.GetMeshStatus()
 
 	return res
 }
@@ -1619,10 +1671,11 @@ func (s *SetupResponseReader) SourceBytes() []byte {
 }
 
 type SetupResponse struct {
-	Version	uint64	`json:"version,omitempty"`
-	InstanceIdBytes	[]byte	`json:"instance_id_bytes,omitempty"`
-	InstanceId	string	`json:"instance_id,omitempty"`
-	MeshPeerId	[]byte	`json:"mesh_peer_id,omitempty"`
+	Version         uint64     `json:"version,omitempty"`
+	InstanceIdBytes []byte     `json:"instance_id_bytes,omitempty"`
+	InstanceId      string     `json:"instance_id,omitempty"`
+	MeshPeerId      []byte     `json:"mesh_peer_id,omitempty"`
+	MeshStatus      MeshStatus `json:"mesh_status,omitempty"`
 }
 
 func (s *SetupResponse) Marshal() []byte {
@@ -1655,6 +1708,9 @@ func (s *SetupResponse) MarshalTo(res *gremlin.Writer) {
 	if len(s.MeshPeerId) != 0 {
 		res.AppendBytes(wireSetupResponse_MeshPeerId, s.MeshPeerId)
 	}
+	if s.MeshStatus != 0 {
+		res.AppendInt32(wireSetupResponse_MeshStatus, int32(s.MeshStatus))
+	}
 }
 
 func (s *SetupResponse) Copy() *SetupResponse {
@@ -1666,6 +1722,7 @@ func (s *SetupResponse) Copy() *SetupResponse {
 	res.InstanceIdBytes = s.InstanceIdBytes
 	res.InstanceId = s.InstanceId
 	res.MeshPeerId = s.MeshPeerId
+	res.MeshStatus = s.MeshStatus
 
 	return res
 }
@@ -1703,25 +1760,31 @@ func (s *SetupResponse) XXX_PbContentSize() int {
 		size += entrySize
 	}
 
+	if s.MeshStatus != 0 {
+		var entrySize = 0
+		entrySize = gremlin.SizeTag(wireSetupResponse_MeshStatus) + gremlin.SizeInt32(int32(s.MeshStatus))
+		size += entrySize
+	}
+
 	return size
 }
 
 const (
-	wirePingRequest_Sequence gremlin.ProtoWireNumber = 1
+	wirePingRequest_Sequence          gremlin.ProtoWireNumber = 1
 	wirePingRequest_ClientTimestampNs gremlin.ProtoWireNumber = 2
 )
 
 type PingRequestReader struct {
 	buf *gremlin.Reader
 
-	dataSequence     uint64
-	dataClientTimestampNs     uint64
+	dataSequence          uint64
+	dataClientTimestampNs uint64
 
-	offsetSequence   int
-	offsetClientTimestampNs   int
+	offsetSequence          int
+	offsetClientTimestampNs int
 
-	parsedSequence   bool
-	parsedClientTimestampNs   bool
+	parsedSequence          bool
+	parsedClientTimestampNs bool
 }
 
 func NewPingRequestReader() *PingRequestReader {
@@ -1740,12 +1803,12 @@ func (m *PingRequestReader) readSequence() uint64 {
 		return m.dataSequence
 	}
 	wOffset := m.offsetSequence
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataSequence = entry
 	m.parsedSequence = true
 	return entry
@@ -1763,12 +1826,12 @@ func (m *PingRequestReader) readClientTimestampNs() uint64 {
 		return m.dataClientTimestampNs
 	}
 	wOffset := m.offsetClientTimestampNs
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataClientTimestampNs = entry
 	m.parsedClientTimestampNs = true
 	return entry
@@ -1818,8 +1881,8 @@ func (s *PingRequestReader) SourceBytes() []byte {
 }
 
 type PingRequest struct {
-	Sequence	uint64	`json:"sequence,omitempty"`
-	ClientTimestampNs	uint64	`json:"client_timestamp_ns,omitempty"`
+	Sequence          uint64 `json:"sequence,omitempty"`
+	ClientTimestampNs uint64 `json:"client_timestamp_ns,omitempty"`
 }
 
 func (s *PingRequest) Marshal() []byte {
@@ -1881,25 +1944,25 @@ func (s *PingRequest) XXX_PbContentSize() int {
 }
 
 const (
-	wirePingResponse_LocalStampNs gremlin.ProtoWireNumber = 2
+	wirePingResponse_LocalStampNs     gremlin.ProtoWireNumber = 2
 	wirePingResponse_MonotonicStampNs gremlin.ProtoWireNumber = 3
-	wirePingResponse_Request gremlin.ProtoWireNumber = 4
+	wirePingResponse_Request          gremlin.ProtoWireNumber = 4
 )
 
 type PingResponseReader struct {
 	buf *gremlin.Reader
 
 	dataLocalStampNs     uint64
-	dataMonotonicStampNs     uint64
-	dataRequest     *PingRequestReader
+	dataMonotonicStampNs uint64
+	dataRequest          *PingRequestReader
 
-	offsetLocalStampNs   int
-	offsetMonotonicStampNs   int
-	offsetRequest   int
+	offsetLocalStampNs     int
+	offsetMonotonicStampNs int
+	offsetRequest          int
 
-	parsedLocalStampNs   bool
-	parsedMonotonicStampNs   bool
-	parsedRequest   bool
+	parsedLocalStampNs     bool
+	parsedMonotonicStampNs bool
+	parsedRequest          bool
 }
 
 func NewPingResponseReader() *PingResponseReader {
@@ -1918,12 +1981,12 @@ func (m *PingResponseReader) readLocalStampNs() uint64 {
 		return m.dataLocalStampNs
 	}
 	wOffset := m.offsetLocalStampNs
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataLocalStampNs = entry
 	m.parsedLocalStampNs = true
 	return entry
@@ -1941,12 +2004,12 @@ func (m *PingResponseReader) readMonotonicStampNs() uint64 {
 		return m.dataMonotonicStampNs
 	}
 	wOffset := m.offsetMonotonicStampNs
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataMonotonicStampNs = entry
 	m.parsedMonotonicStampNs = true
 	return entry
@@ -1964,7 +2027,7 @@ func (m *PingResponseReader) readRequest() *PingRequestReader {
 		return m.dataRequest
 	}
 	wOffset := m.offsetRequest
-	
+
 	var entry *PingRequestReader
 	if wOffset > 0 {
 		var entryData = m.buf.ReadBytes(wOffset)
@@ -1973,7 +2036,7 @@ func (m *PingResponseReader) readRequest() *PingRequestReader {
 			entry.Unmarshal(entryData)
 		}
 	}
-	
+
 	m.dataRequest = entry
 	m.parsedRequest = true
 	return entry
@@ -2034,9 +2097,9 @@ func (s *PingResponseReader) SourceBytes() []byte {
 }
 
 type PingResponse struct {
-	LocalStampNs	uint64	`json:"local_stamp_ns,omitempty"`
-	MonotonicStampNs	uint64	`json:"monotonic_stamp_ns,omitempty"`
-	Request	*PingRequest	`json:"request,omitempty"`
+	LocalStampNs     uint64       `json:"local_stamp_ns,omitempty"`
+	MonotonicStampNs uint64       `json:"monotonic_stamp_ns,omitempty"`
+	Request          *PingRequest `json:"request,omitempty"`
 }
 
 func (s *PingResponse) Marshal() []byte {
@@ -2106,7 +2169,7 @@ func (s *PingResponse) XXX_PbContentSize() int {
 		var entrySize = 0
 		entrySize = s.Request.XXX_PbContentSize()
 		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wirePingResponse_Request)
-		
+
 		size += entrySize
 	}
 
@@ -2122,17 +2185,17 @@ const (
 type WriteRequestReader struct {
 	buf *gremlin.Reader
 
-	dataWriteId     uint64
-	dataQueueId     string
-	dataPackets     [][]byte
+	dataWriteId uint64
+	dataQueueId string
+	dataPackets [][]byte
 
-	offsetWriteId   int
-	offsetQueueId   int
-	offsetPackets   []int
+	offsetWriteId int
+	offsetQueueId int
+	offsetPackets []int
 
-	parsedWriteId   bool
-	parsedQueueId   bool
-	parsedPackets   bool
+	parsedWriteId bool
+	parsedQueueId bool
+	parsedPackets bool
 }
 
 func NewWriteRequestReader() *WriteRequestReader {
@@ -2151,12 +2214,12 @@ func (m *WriteRequestReader) readWriteId() uint64 {
 		return m.dataWriteId
 	}
 	wOffset := m.offsetWriteId
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataWriteId = entry
 	m.parsedWriteId = true
 	return entry
@@ -2174,12 +2237,12 @@ func (m *WriteRequestReader) readQueueId() string {
 		return m.dataQueueId
 	}
 	wOffset := m.offsetQueueId
-	
+
 	var entry string
 	if wOffset > 0 {
 		entry = m.buf.ReadString(wOffset)
 	}
-	
+
 	m.dataQueueId = entry
 	m.parsedQueueId = true
 	return entry
@@ -2197,19 +2260,19 @@ func (m *WriteRequestReader) readPackets() [][]byte {
 		return m.dataPackets
 	}
 	wOffset := m.offsetPackets
-	
+
 	var entry [][]byte
 	for i := 0; i < len(wOffset); i++ {
 		wOffset := wOffset[i]
-		
+
 		var listEntry []byte
 		if wOffset > 0 {
 			listEntry = m.buf.ReadBytes(wOffset)
 		}
-		
+
 		entry = append(entry, listEntry)
 	}
-	
+
 	m.dataPackets = entry
 	m.parsedPackets = true
 	return entry
@@ -2262,9 +2325,9 @@ func (s *WriteRequestReader) SourceBytes() []byte {
 }
 
 type WriteRequest struct {
-	WriteId	uint64	`json:"write_id,omitempty"`
-	QueueId	string	`json:"queue_id,omitempty"`
-	Packets	[][]byte	`json:"packets,omitempty"`
+	WriteId uint64   `json:"write_id,omitempty"`
+	QueueId string   `json:"queue_id,omitempty"`
+	Packets [][]byte `json:"packets,omitempty"`
 }
 
 func (s *WriteRequest) Marshal() []byte {
@@ -2346,24 +2409,24 @@ func (s *WriteRequest) XXX_PbContentSize() int {
 
 const (
 	wireWriteResponse_WriteId gremlin.ProtoWireNumber = 1
-	wireWriteResponse_Result gremlin.ProtoWireNumber = 2
-	wireWriteResponse_Ids gremlin.ProtoWireNumber = 10
+	wireWriteResponse_Result  gremlin.ProtoWireNumber = 2
+	wireWriteResponse_Ids     gremlin.ProtoWireNumber = 10
 )
 
 type WriteResponseReader struct {
 	buf *gremlin.Reader
 
-	dataWriteId     uint64
-	dataResult     WriteResponse_Result
+	dataWriteId uint64
+	dataResult  WriteResponse_Result
 	dataIds     []*IdReader
 
-	offsetWriteId   int
-	offsetResult   int
-	offsetIds   []int
+	offsetWriteId int
+	offsetResult  int
+	offsetIds     []int
 
-	parsedWriteId   bool
-	parsedResult   bool
-	parsedIds   bool
+	parsedWriteId bool
+	parsedResult  bool
+	parsedIds     bool
 }
 
 func NewWriteResponseReader() *WriteResponseReader {
@@ -2382,12 +2445,12 @@ func (m *WriteResponseReader) readWriteId() uint64 {
 		return m.dataWriteId
 	}
 	wOffset := m.offsetWriteId
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataWriteId = entry
 	m.parsedWriteId = true
 	return entry
@@ -2405,13 +2468,13 @@ func (m *WriteResponseReader) readResult() WriteResponse_Result {
 		return m.dataResult
 	}
 	wOffset := m.offsetResult
-	
+
 	var entry WriteResponse_Result
 	if wOffset > 0 {
 		rawEntry := m.buf.ReadInt32(wOffset)
 		entry = WriteResponse_Result(rawEntry)
 	}
-	
+
 	m.dataResult = entry
 	m.parsedResult = true
 	return entry
@@ -2429,11 +2492,11 @@ func (m *WriteResponseReader) readIds() []*IdReader {
 		return m.dataIds
 	}
 	wOffset := m.offsetIds
-	
+
 	var entry []*IdReader
 	for i := 0; i < len(wOffset); i++ {
 		wOffset := wOffset[i]
-		
+
 		var listEntry *IdReader
 		if wOffset > 0 {
 			var listEntryData = m.buf.ReadBytes(wOffset)
@@ -2442,10 +2505,10 @@ func (m *WriteResponseReader) readIds() []*IdReader {
 				listEntry.Unmarshal(listEntryData)
 			}
 		}
-		
+
 		entry = append(entry, listEntry)
 	}
-	
+
 	m.dataIds = entry
 	m.parsedIds = true
 	return entry
@@ -2511,9 +2574,9 @@ func (s *WriteResponseReader) SourceBytes() []byte {
 }
 
 type WriteResponse struct {
-	WriteId	uint64	`json:"write_id,omitempty"`
-	Result	WriteResponse_Result	`json:"result,omitempty"`
-	Ids	[]*Id	`json:"ids,omitempty"`
+	WriteId uint64               `json:"write_id,omitempty"`
+	Result  WriteResponse_Result `json:"result,omitempty"`
+	Ids     []*Id                `json:"ids,omitempty"`
 }
 
 func (s *WriteResponse) Marshal() []byte {
@@ -2591,7 +2654,7 @@ func (s *WriteResponse) XXX_PbContentSize() int {
 			var listEntrySize int
 			listEntrySize = val.XXX_PbContentSize()
 			listEntrySize += gremlin.SizeUint64(uint64(listEntrySize)) + gremlin.SizeTag(wireWriteResponse_Ids)
-			
+
 			entrySize += listEntrySize
 		}
 		size += entrySize
@@ -2601,38 +2664,38 @@ func (s *WriteResponse) XXX_PbContentSize() int {
 }
 
 const (
-	wireReadRequest_ReadId gremlin.ProtoWireNumber = 1
-	wireReadRequest_QueueId gremlin.ProtoWireNumber = 2
-	wireReadRequest_Step gremlin.ProtoWireNumber = 3
+	wireReadRequest_ReadId          gremlin.ProtoWireNumber = 1
+	wireReadRequest_QueueId         gremlin.ProtoWireNumber = 2
+	wireReadRequest_Step            gremlin.ProtoWireNumber = 3
 	wireReadRequest_AcceptEncodings gremlin.ProtoWireNumber = 4
-	wireReadRequest_Offset gremlin.ProtoWireNumber = 10
-	wireReadRequest_Limit gremlin.ProtoWireNumber = 11
+	wireReadRequest_Offset          gremlin.ProtoWireNumber = 10
+	wireReadRequest_Limit           gremlin.ProtoWireNumber = 11
 )
 
 type ReadRequestReader struct {
 	buf *gremlin.Reader
 
-	dataReadId     uint64
-	dataQueueId     string
-	dataStep     uint64
-	dataAcceptEncodings     []Encoding
-	dataOffset     *OffsetReader
-	dataLimit     uint64
+	dataReadId          uint64
+	dataQueueId         string
+	dataStep            uint64
+	dataAcceptEncodings []Encoding
+	dataOffset          *OffsetReader
+	dataLimit           uint64
 
-	offsetReadId   int
-	offsetQueueId   int
-	offsetStep   int
+	offsetReadId            int
+	offsetQueueId           int
+	offsetStep              int
 	offsetAcceptEncodings   []int
 	wireTypeAcceptEncodings []gremlin.ProtoWireType
-	offsetOffset   int
-	offsetLimit   int
+	offsetOffset            int
+	offsetLimit             int
 
-	parsedReadId   bool
-	parsedQueueId   bool
-	parsedStep   bool
-	parsedAcceptEncodings   bool
-	parsedOffset   bool
-	parsedLimit   bool
+	parsedReadId          bool
+	parsedQueueId         bool
+	parsedStep            bool
+	parsedAcceptEncodings bool
+	parsedOffset          bool
+	parsedLimit           bool
 }
 
 func NewReadRequestReader() *ReadRequestReader {
@@ -2651,12 +2714,12 @@ func (m *ReadRequestReader) readReadId() uint64 {
 		return m.dataReadId
 	}
 	wOffset := m.offsetReadId
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataReadId = entry
 	m.parsedReadId = true
 	return entry
@@ -2674,12 +2737,12 @@ func (m *ReadRequestReader) readQueueId() string {
 		return m.dataQueueId
 	}
 	wOffset := m.offsetQueueId
-	
+
 	var entry string
 	if wOffset > 0 {
 		entry = m.buf.ReadString(wOffset)
 	}
-	
+
 	m.dataQueueId = entry
 	m.parsedQueueId = true
 	return entry
@@ -2697,12 +2760,12 @@ func (m *ReadRequestReader) readStep() uint64 {
 		return m.dataStep
 	}
 	wOffset := m.offsetStep
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataStep = entry
 	m.parsedStep = true
 	return entry
@@ -2721,7 +2784,7 @@ func (m *ReadRequestReader) readAcceptEncodings() []Encoding {
 	}
 	wOffset := m.offsetAcceptEncodings
 	var wType = m.wireTypeAcceptEncodings
-	
+
 	var entry []Encoding
 	for i := 0; i < len(wOffset); i++ {
 		wOffset := wOffset[i]
@@ -2731,7 +2794,7 @@ func (m *ReadRequestReader) readAcceptEncodings() []Encoding {
 			offset := 0
 			for offset < int(size) {
 				wOffset := wOffset + sizeSize + offset
-				
+
 				var listEntry Encoding
 				var listEntrySize int
 				if wOffset > 0 {
@@ -2739,22 +2802,22 @@ func (m *ReadRequestReader) readAcceptEncodings() []Encoding {
 					listEntry = Encoding(rawEntry)
 					listEntrySize = size
 				}
-				
+
 				entry = append(entry, listEntry)
 				offset += listEntrySize
 			}
 		} else {
-			
+
 			var listEntry Encoding
 			if wOffset > 0 {
 				rawEntry := m.buf.ReadInt32(wOffset)
 				listEntry = Encoding(rawEntry)
 			}
-			
+
 			entry = append(entry, listEntry)
 		}
 	}
-	
+
 	m.dataAcceptEncodings = entry
 	m.parsedAcceptEncodings = true
 	return entry
@@ -2772,7 +2835,7 @@ func (m *ReadRequestReader) readOffset() *OffsetReader {
 		return m.dataOffset
 	}
 	wOffset := m.offsetOffset
-	
+
 	var entry *OffsetReader
 	if wOffset > 0 {
 		var entryData = m.buf.ReadBytes(wOffset)
@@ -2781,7 +2844,7 @@ func (m *ReadRequestReader) readOffset() *OffsetReader {
 			entry.Unmarshal(entryData)
 		}
 	}
-	
+
 	m.dataOffset = entry
 	m.parsedOffset = true
 	return entry
@@ -2799,12 +2862,12 @@ func (m *ReadRequestReader) readLimit() uint64 {
 		return m.dataLimit
 	}
 	wOffset := m.offsetLimit
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataLimit = entry
 	m.parsedLimit = true
 	return entry
@@ -2875,12 +2938,12 @@ func (s *ReadRequestReader) SourceBytes() []byte {
 }
 
 type ReadRequest struct {
-	ReadId	uint64	`json:"read_id,omitempty"`
-	QueueId	string	`json:"queue_id,omitempty"`
-	Step	uint64	`json:"step,omitempty"`
-	AcceptEncodings	[]Encoding	`json:"accept_encodings,omitempty"`
-	Offset	*Offset	`json:"offset,omitempty"`
-	Limit	uint64	`json:"limit,omitempty"`
+	ReadId          uint64     `json:"read_id,omitempty"`
+	QueueId         string     `json:"queue_id,omitempty"`
+	Step            uint64     `json:"step,omitempty"`
+	AcceptEncodings []Encoding `json:"accept_encodings,omitempty"`
+	Offset          *Offset    `json:"offset,omitempty"`
+	Limit           uint64     `json:"limit,omitempty"`
 }
 
 func (s *ReadRequest) Marshal() []byte {
@@ -3001,7 +3064,7 @@ func (s *ReadRequest) XXX_PbContentSize() int {
 		var entrySize = 0
 		entrySize = s.Offset.XXX_PbContentSize()
 		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireReadRequest_Offset)
-		
+
 		size += entrySize
 	}
 
@@ -3015,12 +3078,12 @@ func (s *ReadRequest) XXX_PbContentSize() int {
 }
 
 const (
-	wireReadResponse_ReadId gremlin.ProtoWireNumber = 1
-	wireReadResponse_Result gremlin.ProtoWireNumber = 2
-	wireReadResponse_Id gremlin.ProtoWireNumber = 10
-	wireReadResponse_Data gremlin.ProtoWireNumber = 11
+	wireReadResponse_ReadId     gremlin.ProtoWireNumber = 1
+	wireReadResponse_Result     gremlin.ProtoWireNumber = 2
+	wireReadResponse_Id         gremlin.ProtoWireNumber = 10
+	wireReadResponse_Data       gremlin.ProtoWireNumber = 11
 	wireReadResponse_DataSource gremlin.ProtoWireNumber = 12
-	wireReadResponse_Encoding gremlin.ProtoWireNumber = 13
+	wireReadResponse_Encoding   gremlin.ProtoWireNumber = 13
 )
 
 type ReadResponseReader struct {
@@ -3028,23 +3091,23 @@ type ReadResponseReader struct {
 
 	dataReadId     uint64
 	dataResult     ReadResponse_Result
-	dataId     *IdReader
-	dataData     []byte
-	dataDataSource     ReadResponse_DataSource
-	dataEncoding     Encoding
+	dataId         *IdReader
+	dataData       []byte
+	dataDataSource ReadResponse_DataSource
+	dataEncoding   Encoding
 
-	offsetReadId   int
-	offsetResult   int
-	offsetId   int
-	offsetData   int
-	offsetDataSource   int
+	offsetReadId     int
+	offsetResult     int
+	offsetId         int
+	offsetData       int
+	offsetDataSource int
 	offsetEncoding   int
 
-	parsedReadId   bool
-	parsedResult   bool
-	parsedId   bool
-	parsedData   bool
-	parsedDataSource   bool
+	parsedReadId     bool
+	parsedResult     bool
+	parsedId         bool
+	parsedData       bool
+	parsedDataSource bool
 	parsedEncoding   bool
 }
 
@@ -3064,12 +3127,12 @@ func (m *ReadResponseReader) readReadId() uint64 {
 		return m.dataReadId
 	}
 	wOffset := m.offsetReadId
-	
+
 	var entry uint64
 	if wOffset > 0 {
 		entry = m.buf.ReadUint64(wOffset)
 	}
-	
+
 	m.dataReadId = entry
 	m.parsedReadId = true
 	return entry
@@ -3087,13 +3150,13 @@ func (m *ReadResponseReader) readResult() ReadResponse_Result {
 		return m.dataResult
 	}
 	wOffset := m.offsetResult
-	
+
 	var entry ReadResponse_Result
 	if wOffset > 0 {
 		rawEntry := m.buf.ReadInt32(wOffset)
 		entry = ReadResponse_Result(rawEntry)
 	}
-	
+
 	m.dataResult = entry
 	m.parsedResult = true
 	return entry
@@ -3111,7 +3174,7 @@ func (m *ReadResponseReader) readId() *IdReader {
 		return m.dataId
 	}
 	wOffset := m.offsetId
-	
+
 	var entry *IdReader
 	if wOffset > 0 {
 		var entryData = m.buf.ReadBytes(wOffset)
@@ -3120,7 +3183,7 @@ func (m *ReadResponseReader) readId() *IdReader {
 			entry.Unmarshal(entryData)
 		}
 	}
-	
+
 	m.dataId = entry
 	m.parsedId = true
 	return entry
@@ -3138,12 +3201,12 @@ func (m *ReadResponseReader) readData() []byte {
 		return m.dataData
 	}
 	wOffset := m.offsetData
-	
+
 	var entry []byte
 	if wOffset > 0 {
 		entry = m.buf.ReadBytes(wOffset)
 	}
-	
+
 	m.dataData = entry
 	m.parsedData = true
 	return entry
@@ -3161,13 +3224,13 @@ func (m *ReadResponseReader) readDataSource() ReadResponse_DataSource {
 		return m.dataDataSource
 	}
 	wOffset := m.offsetDataSource
-	
+
 	var entry ReadResponse_DataSource
 	if wOffset > 0 {
 		rawEntry := m.buf.ReadInt32(wOffset)
 		entry = ReadResponse_DataSource(rawEntry)
 	}
-	
+
 	m.dataDataSource = entry
 	m.parsedDataSource = true
 	return entry
@@ -3185,13 +3248,13 @@ func (m *ReadResponseReader) readEncoding() Encoding {
 		return m.dataEncoding
 	}
 	wOffset := m.offsetEncoding
-	
+
 	var entry Encoding
 	if wOffset > 0 {
 		rawEntry := m.buf.ReadInt32(wOffset)
 		entry = Encoding(rawEntry)
 	}
-	
+
 	m.dataEncoding = entry
 	m.parsedEncoding = true
 	return entry
@@ -3261,12 +3324,12 @@ func (s *ReadResponseReader) SourceBytes() []byte {
 }
 
 type ReadResponse struct {
-	ReadId	uint64	`json:"read_id,omitempty"`
-	Result	ReadResponse_Result	`json:"result,omitempty"`
-	Id	*Id	`json:"id,omitempty"`
-	Data	[]byte	`json:"data,omitempty"`
-	DataSource	ReadResponse_DataSource	`json:"data_source,omitempty"`
-	Encoding	Encoding	`json:"encoding,omitempty"`
+	ReadId     uint64                  `json:"read_id,omitempty"`
+	Result     ReadResponse_Result     `json:"result,omitempty"`
+	Id         *Id                     `json:"id,omitempty"`
+	Data       []byte                  `json:"data,omitempty"`
+	DataSource ReadResponse_DataSource `json:"data_source,omitempty"`
+	Encoding   Encoding                `json:"encoding,omitempty"`
 }
 
 func (s *ReadResponse) Marshal() []byte {
@@ -3348,7 +3411,7 @@ func (s *ReadResponse) XXX_PbContentSize() int {
 		var entrySize = 0
 		entrySize = s.Id.XXX_PbContentSize()
 		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireReadResponse_Id)
-		
+
 		size += entrySize
 	}
 

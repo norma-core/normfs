@@ -14,7 +14,8 @@ pub enum Kind {
     Disconnected = 2,
     PathChanged = 3,
     Upgraded = 4,
-    Live = 5,
+    Status = 5,
+    Started = 6,
 }
 wire_enum!(Kind {
     Unspecified,
@@ -22,7 +23,8 @@ wire_enum!(Kind {
     Disconnected,
     PathChanged,
     Upgraded,
-    Live
+    Status,
+    Started
 });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +132,8 @@ struct CEvent {
     measurement: *const CMeasurement,
     close_reason: c_int,
     peer_code: u32,
+    active_count: u32,
+    startup_id: CBytes,
     size: usize,
 }
 
@@ -155,12 +159,14 @@ struct Decoded {
     loss_bp: u32,
     close_reason: i64,
     peer_code: u32,
+    active_count: u32,
+    startup_id: CSpan,
 }
 
 const _: () = assert!(
-    size_of::<CEvent>() == 96
+    size_of::<CEvent>() == 120
         && size_of::<CPath>() == 104
-        && size_of::<Decoded>() == 200
+        && size_of::<Decoded>() == 216
         && size_of::<CMeasurement>() == 32
 );
 
@@ -176,6 +182,8 @@ pub(crate) fn encode(
     stamp: u64,
     close: CloseReason,
     code: u8,
+    active_count: u32,
+    startup_id: &[u8],
 ) -> Result<Bytes, EncodeError> {
     let path = &info.path;
     let local = path.local.map(|addr| addr.to_string()).unwrap_or_default();
@@ -212,7 +220,7 @@ pub(crate) fn encode(
         tcp_mask: mask,
         size: 0,
     };
-    let mut m = CEvent {
+    let m = CEvent {
         kind: kind as c_int,
         connection_id: CBytes::of(&info.id),
         local_stamp_ns: stamp,
@@ -224,8 +232,33 @@ pub(crate) fn encode(
         measurement: super::ffi::c_opt(&mut measurement),
         close_reason: close as c_int,
         peer_code: u32::from(code),
+        active_count,
+        startup_id: CBytes::of(startup_id),
         size: 0,
     };
+    serialize(m)
+}
+
+pub(crate) fn started(stamp: u64, startup_id: &[u8]) -> Result<Bytes, EncodeError> {
+    serialize(CEvent {
+        kind: Kind::Started as c_int,
+        connection_id: CBytes::of(&[]),
+        local_stamp_ns: stamp,
+        duration_ns: 0,
+        service: Service::Unspecified as c_int,
+        stream_id: 0,
+        virtual_port: 0,
+        path: std::ptr::null(),
+        measurement: std::ptr::null(),
+        close_reason: CloseReason::Unspecified as c_int,
+        peer_code: 0,
+        active_count: 0,
+        startup_id: CBytes::of(startup_id),
+        size: 0,
+    })
+}
+
+fn serialize(mut m: CEvent) -> Result<Bytes, EncodeError> {
     let ptr = std::ptr::from_mut(&mut m).cast_const();
     // SAFETY: the two numeric socket addresses, IDs and at most four hops
     // and optional sample stay live through both calls. Only size caches are written.
@@ -252,6 +285,7 @@ impl Event {
         // SAFETY: buf and c are separate and live, and C writes only c.
         wire_status(unsafe { normfs_connection_decode(buf.as_ptr(), buf.len(), &mut c) })?;
         c.connection_id.checked(&buf)?;
+        c.startup_id.checked(&buf)?;
         c.peer_id.checked(&buf)?;
         c.local_id.checked(&buf)?;
         c.via.checked(&buf)?;
@@ -277,6 +311,14 @@ impl Event {
         (self.close_reason() == CloseReason::PeerClosed)
             .then(|| u8::try_from(self.c.peer_code).ok())
             .flatten()
+    }
+    /// Number of open sessions, streams and sockets after this event.
+    pub fn active_count(&self) -> u32 {
+        self.c.active_count
+    }
+    /// Absolute ID of this run's startup entry, in the same format as a read offset.
+    pub fn startup_id(&self) -> &[u8] {
+        self.c.startup_id.slice(&self.buf)
     }
     pub fn connection_id(&self) -> &[u8] {
         self.c.connection_id.slice(&self.buf)

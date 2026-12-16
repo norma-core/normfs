@@ -10,6 +10,18 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
+async fn tail(fs: &NormFS) -> Event {
+    let queue = fs.resolve(CONNECTIONS_QUEUE);
+    let (tx, mut rx) = mpsc::channel(2);
+    assert!(!fs
+        .read(&queue, ReadPosition::ShiftFromTail(UintN::zero()), 1, 1, tx)
+        .await
+        .unwrap());
+    let last = rx.recv().await.unwrap();
+    assert!(rx.recv().await.is_none());
+    Event::decode(last.data).unwrap()
+}
+
 async fn events(fs: &NormFS, count: usize) -> Vec<Event> {
     let queue = fs.resolve(CONNECTIONS_QUEUE);
     fs.ensure_queue_exists_for_read(&queue).await.unwrap();
@@ -50,7 +62,9 @@ async fn tcp_records_survive_restart_and_clients_cannot_forge_or_close_the_queue
     let dir = tempfile::tempdir().unwrap();
     let new_fs = || NormFS::new(dir.path().to_owned(), NormFsSettings::default());
     let fs = Arc::new(new_fs().await.unwrap());
-    assert!(fs.connections().is_empty());
+    let (a, b) = tokio::join!(fs.start_connection_log(), fs.start_connection_log());
+    a.unwrap();
+    b.unwrap();
     let server = crate::server::Server::new("0.0.0.0:0".parse().unwrap(), fs.clone())
         .await
         .unwrap();
@@ -59,19 +73,20 @@ async fn tcp_records_survive_restart_and_clients_cannot_forge_or_close_the_queue
     let a = tokio::net::TcpStream::connect(addr).await.unwrap();
     let b = tokio::net::TcpStream::connect(addr).await.unwrap();
     let src = [a.local_addr().unwrap(), b.local_addr().unwrap()];
-    timeout(Duration::from_secs(3), async {
-        while fs.connections().len() != 2 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    let live = fs.connections();
-    assert_ne!(live[0].id, live[1].id);
-    for row in &live {
-        assert!(src.contains(&row.path.remote.unwrap()));
-        assert_eq!(row.path.local, Some(addr));
-        assert_eq!(row.path.peer_id, None);
+    let opened = events(&fs, 3).await;
+    assert_eq!(opened[0].kind(), Kind::Started);
+    assert_eq!(opened[0].active_count(), 0);
+    assert!(opened.iter().all(|e| e.startup_id() == [0]));
+    assert!(opened[0].connection_id().is_empty());
+    assert_eq!(opened[0].service(), Service::Unspecified);
+    assert!(opened[0].local_stamp_ns() > 0);
+    assert_ne!(opened[1].connection_id(), opened[2].connection_id());
+    for (index, row) in opened[1..].iter().enumerate() {
+        assert_eq!(row.kind(), Kind::Connected);
+        assert_eq!(row.active_count(), index as u32 + 1);
+        assert!(src.iter().any(|addr| row.remote() == addr.to_string()));
+        assert_eq!(row.local(), addr.to_string());
+        assert!(row.peer_id().is_empty());
     }
     let queue = fs.resolve(CONNECTIONS_QUEUE);
     assert!(matches!(
@@ -94,33 +109,32 @@ async fn tcp_records_survive_restart_and_clients_cannot_forge_or_close_the_queue
     let _ = task.await;
     drop(a);
     drop(b);
-    timeout(Duration::from_secs(5), async {
-        while !fs.connections().is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    let closed = events(&fs, 5).await;
+    assert_eq!(closed[3].active_count(), 1);
+    assert_eq!(closed[4].active_count(), 0);
     fs.close().await.unwrap();
     drop(fs);
     let fs = new_fs().await.unwrap();
-    assert!(fs.connections().is_empty());
-    let records = events(&fs, 4).await;
-    for row in live {
+    fs.start_connection_log().await.unwrap();
+    let records = events(&fs, 6).await;
+    assert_eq!(records[5].kind(), Kind::Started);
+    assert_eq!(records[5].active_count(), 0);
+    assert_eq!(records[5].startup_id(), [5]);
+    for row in &opened[1..] {
         let changes = records
             .iter()
-            .filter(|e| e.connection_id() == row.id)
+            .filter(|e| e.connection_id() == row.connection_id())
             .collect::<Vec<_>>();
         assert_eq!(changes.len(), 2);
         assert_eq!(changes[0].kind(), Kind::Connected);
         assert_eq!(changes[1].kind(), Kind::Disconnected);
         assert_eq!(changes[1].close_reason(), CloseReason::EndOfStream);
         assert_eq!(changes[0].duration_ns(), 0);
-        assert_eq!(changes[0].local_stamp_ns(), row.opened_ns);
+        assert_eq!(changes[0].local_stamp_ns(), row.local_stamp_ns());
         for event in changes {
             assert_eq!(event.service(), Service::NormFs);
             assert_eq!(event.transport(), Transport::Tcp);
-            assert_eq!(event.remote(), row.path.remote.unwrap().to_string());
+            assert_eq!(event.remote(), row.remote());
             assert_eq!(event.local(), addr.to_string());
             assert!(event.peer_id().is_empty() && event.local_id().is_empty());
         }
@@ -154,7 +168,11 @@ async fn mesh_web_upgrade_migration_and_shutdown_share_an_id_and_the_last_path()
         .connected(Service::Http, path.clone(), Some((u64::MAX, 2)), None)
         .await
         .unwrap();
+    assert_eq!(tail(&fs).await.active_count(), 1);
     guard.upgrade().await.unwrap();
+    let upgraded = tail(&fs).await;
+    assert_eq!(upgraded.kind(), Kind::Upgraded);
+    assert_eq!(upgraded.active_count(), 1);
     let trace = ncmesh::RelayTrace::from_forward(
         &ncmesh::protobuf::Forward {
             ttl: 1,
@@ -197,64 +215,62 @@ async fn mesh_web_upgrade_migration_and_shutdown_share_an_id_and_the_last_path()
     fs.update_mesh_path(path.clone(), Some(&sample))
         .await
         .unwrap();
-    let live = fs.resolve(crate::LIVE_CONNECTIONS_QUEUE);
-    assert!(matches!(
-        fs.ensure_queue_exists_for_write(&live).await,
-        Err(Error::ReservedQueue)
-    ));
-    assert!(matches!(
-        fs.enqueue(&live, Bytes::new()).await,
-        Err(Error::ReservedQueue)
-    ));
-    let (tx, mut rx) = mpsc::channel(2);
-    assert!(!fs
-        .read(&live, ReadPosition::Absolute(UintN::zero()), 0, 1, tx)
-        .await
-        .unwrap());
-    let row = Event::decode(rx.recv().await.unwrap().data).unwrap();
-    assert_eq!(row.kind(), Kind::Live);
+    for rtt_ms in [1, 2, 3, 10] {
+        let changed = ncmesh::service::PeerStatus {
+            rtt_ms: Some(rtt_ms),
+            ..sample.clone()
+        };
+        fs.update_mesh_path(path.clone(), Some(&changed))
+            .await
+            .unwrap();
+    }
+    let before_close = events(&fs, 5).await;
+    let row = &before_close[4];
+    assert_eq!(row.kind(), Kind::Status);
+    assert_eq!(tail(&fs).await.active_count(), 1);
+    assert_eq!(row.active_count(), 1);
     assert_eq!(row.rtt_ms(), Some(0));
     assert_eq!(row.loss_bp(), Some(137));
-    assert!(rx.recv().await.is_none());
-    let active = fs.connections().pop().unwrap();
-    assert_eq!(row.connection_id(), active.id);
-    assert_eq!(row.local_stamp_ns(), active.opened_ns);
-    assert_eq!(active.path, path);
-    assert_eq!(active.service, Service::WebSocket);
+    assert_eq!(row.service(), Service::WebSocket);
+    assert_eq!(row.connection_id(), before_close[1].connection_id());
     fs.close().await.unwrap();
-    assert!(fs.connections().is_empty());
     drop(guard);
     drop(fs);
     let fs = NormFS::new(dir.path().to_owned(), NormFsSettings::default())
         .await
         .unwrap();
-    let log = events(&fs, 4).await;
+    let log = events(&fs, 6).await;
     assert_eq!(
         fs.get_last_id(&fs.resolve(CONNECTIONS_QUEUE))
             .unwrap()
             .to_u64(),
-        Ok(3)
+        Ok(5)
     );
     assert_eq!(
         log.iter().map(Event::kind).collect::<Vec<_>>(),
         [
+            Kind::Started,
             Kind::Connected,
             Kind::Upgraded,
             Kind::PathChanged,
+            Kind::Status,
             Kind::Disconnected
         ]
     );
+    let log = &log[1..];
     assert_eq!(log[0].transport(), Transport::DirectUdp);
     assert_eq!(log[0].service(), Service::Http);
     assert_eq!(log[1].service(), Service::WebSocket);
-    for entry in &log {
-        assert_eq!(entry.connection_id(), active.id);
+    for entry in log {
+        assert_eq!(entry.startup_id(), [0]);
+        assert_eq!(entry.connection_id(), row.connection_id());
         assert_eq!(entry.local_id(), fs.get_mesh_peer_id().as_bytes());
         assert_eq!(entry.peer_id(), peer.as_bytes());
         assert_eq!(entry.stream_id(), u64::MAX);
         assert_eq!(entry.virtual_port(), 2);
     }
-    let end = &log[3];
+    let end = &log[4];
+    assert_eq!(end.active_count(), 0);
     assert_eq!(end.close_reason(), CloseReason::ServerStopped);
     assert!(end.local().is_empty());
     assert_eq!(end.remote(), "[::1]:443");
@@ -265,7 +281,7 @@ async fn mesh_web_upgrade_migration_and_shutdown_share_an_id_and_the_last_path()
     );
     assert_eq!(end.tcp_mask(), 2);
     assert_eq!(end.loss_bp(), Some(137));
-    assert_eq!(end.rtt_ms(), Some(0));
+    assert_eq!(end.rtt_ms(), Some(10));
     assert_eq!(log[0].rtt_ms(), None);
     fs.close().await.unwrap();
 }
@@ -328,11 +344,13 @@ async fn queued_reconnect_keeps_each_sessions_own_endpoint_and_close_code() {
         let task =
             tokio::spawn(host.run_until(async { done.await.map_err(std::io::Error::other) }));
         let log = fs.resolve(CONNECTIONS_QUEUE);
-        while !fs.get_last_id(&log).is_ok_and(|id| id >= UintN::from(3u64)) {
+        while !fs.get_last_id(&log).is_ok_and(|id| id >= UintN::from(4u64)) {
             tokio::task::yield_now().await;
         }
-        let rows = events(&fs, 4).await;
-        assert!(fs.connections().is_empty());
+        let records = events(&fs, 5).await;
+        assert_eq!(records[0].kind(), Kind::Started);
+        let rows = &records[1..];
+        assert_eq!(rows.last().unwrap().active_count(), 0);
         assert_ne!(rows[0].connection_id(), rows[2].connection_id());
         let (sessions, remainder) = rows.as_chunks::<2>();
         assert!(remainder.is_empty());
@@ -371,34 +389,154 @@ async fn cancelled_owner_records_one_close_and_memory_only_keeps_no_files() {
         .unwrap(),
     );
     let queue = fs.resolve(CONNECTIONS_QUEUE);
+    fs.start_connection_log().await.unwrap();
     let task = tokio::spawn({
         let fs = fs.clone();
         async move {
             let _guard = fs
-                .socket_connected(Service::WebSocket, None, None)
+                .track_socket(Service::WebSocket, None, None)
                 .await
                 .unwrap();
             std::future::pending::<()>().await
         }
     });
-    let _ = events(&fs, 1).await;
+    let _ = events(&fs, 2).await;
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    let log = events(&fs, 2).await;
+    let records = events(&fs, 3).await;
+    assert_eq!(records[0].kind(), Kind::Started);
+    let log = &records[1..];
     assert_eq!(log[0].kind(), Kind::Connected);
     assert_eq!(log[1].kind(), Kind::Disconnected);
     assert_eq!(log[1].close_reason(), CloseReason::Unspecified);
     assert_eq!(log[1].peer_code(), None);
     assert_eq!(log[0].connection_id(), log[1].connection_id());
-    assert!(fs.connections().is_empty());
+    assert_eq!(log[1].active_count(), 0);
     fs.close().await.unwrap();
     assert!(!queue.to_store_path(dir.path(), &UintN::from(1u64)).exists());
+}
+
+#[tokio::test]
+async fn settled_measurement_is_reported_once_after_rate_limit_expires() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs = NormFS::new(dir.path().to_owned(), NormFsSettings::default())
+        .await
+        .unwrap();
+    let peer = NodeId([5; 48]);
+    let path = ConnectionPath {
+        transport: Transport::DirectUdp,
+        peer_id: Some(peer),
+        local_id: Some(fs.get_mesh_peer_id()),
+        ..Default::default()
+    };
+    let mut sample = ncmesh::service::PeerStatus {
+        peer_id: peer,
+        connected: true,
+        is_initiator: false,
+        floor: 1,
+        transport: None,
+        relay_trace: None,
+        rtt_ms: Some(12),
+        loss_bp: Some(25),
+    };
+    let guard = fs
+        .connected(Service::MeshSession, path.clone(), None, Some(&sample))
+        .await
+        .unwrap();
+    sample.rtt_ms = Some(27);
+    fs.update_mesh_path(path, Some(&sample)).await.unwrap();
+    let mut stamp = normfs_time::Stamp::now();
+    fs.report_measurements(stamp).unwrap();
+    stamp.monotonic_stamp_ns += 60_000_000_000;
+    fs.report_measurements(stamp).unwrap();
+    stamp.monotonic_stamp_ns += 60_000_000_000;
+    fs.report_measurements(stamp).unwrap();
+    drop(guard);
+    let log = events(&fs, 4).await;
+    assert_eq!(log[1].rtt_ms(), Some(12));
+    assert_eq!(log[2].kind(), Kind::Status);
+    assert!(log[2].duration_ns() >= 60_000_000_000);
+    assert_eq!(log[2].rtt_ms(), Some(27));
+    assert_eq!(log[3].kind(), Kind::Disconnected);
+    fs.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn tail_points_to_this_run_and_follow_replays_then_tracks_new_connections() {
+    timeout(Duration::from_secs(10), async {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || NormFS::new(dir.path().to_owned(), NormFsSettings::default());
+        let fs = open().await.unwrap();
+
+        // Cross a one-byte queue ID boundary before restarting.
+        for _ in 0..129 {
+            fs.track_socket(Service::Http, None, None)
+                .await
+                .unwrap()
+                .finish(CloseReason::EndOfStream);
+        }
+        fs.close().await.unwrap();
+        drop(fs);
+        let fs = open().await.unwrap();
+        fs.start_connection_log().await.unwrap();
+        let startup = tail(&fs).await;
+        assert_eq!(startup.kind(), Kind::Started);
+        assert_eq!(startup.active_count(), 0);
+        assert_eq!(startup.startup_id(), [3, 1]);
+
+        let a = fs.track_socket(Service::NormFs, None, None).await.unwrap();
+        let latest = tail(&fs).await;
+        assert_eq!(latest.active_count(), 1);
+        assert_eq!(latest.startup_id(), startup.startup_id());
+        let raw = latest.startup_id();
+        let start = UintN::read_value_from_slice(raw, raw.len()).unwrap();
+
+        // A second socket arrives between reading the tail and subscribing.
+        let b = fs
+            .track_socket(Service::WebSocket, None, None)
+            .await
+            .unwrap();
+        let queue = fs.resolve(CONNECTIONS_QUEUE);
+        let (tx, mut rx) = mpsc::channel(8);
+        assert!(fs
+            .read(&queue, ReadPosition::Absolute(start), 0, 1, tx)
+            .await
+            .unwrap());
+        drop(a);
+        drop(b);
+        for (index, (kind, active)) in [
+            (Kind::Started, 0),
+            (Kind::Connected, 1),
+            (Kind::Connected, 2),
+            (Kind::Disconnected, 1),
+            (Kind::Disconnected, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let entry = rx.recv().await.unwrap();
+            assert_eq!(entry.id, UintN::from(259 + index as u64));
+            let event = Event::decode(entry.data).unwrap();
+            assert_eq!(event.kind(), kind);
+            assert_eq!(event.active_count(), active);
+            assert_eq!(event.startup_id(), raw);
+        }
+        let latest = tail(&fs).await;
+        assert_eq!(latest.kind(), Kind::Disconnected);
+        assert_eq!(latest.active_count(), 0);
+        assert_eq!(latest.startup_id(), raw);
+        drop(rx);
+        fs.close().await.unwrap();
+    })
+    .await
+    .expect("connection subscription stalled");
 }
 
 #[test]
 fn malformed_connection_records_are_errors() {
     for data in [
         &[0x12, 2, 42][..],
+        &[0x6a, 2, 42],
         &[0x42, 3, 0x12, 1, 255],
         &[0x42, 3, 0x1a, 1, 255],
         &[0x42, 0, 0x42, 0],

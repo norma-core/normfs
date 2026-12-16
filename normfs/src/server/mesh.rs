@@ -46,6 +46,19 @@ pub struct MeshServer {
     access: MeshAccess,
 }
 
+impl Drop for MeshServer {
+    fn drop(&mut self) {
+        let id = self.handle.local_node_id();
+        let mut listeners = self.normfs.mesh_listeners.lock().unwrap();
+        if let Some(count) = listeners.get_mut(&id) {
+            *count -= 1;
+            if *count == 0 {
+                listeners.remove(&id);
+            }
+        }
+    }
+}
+
 impl MeshServer {
     pub async fn new(
         mux: &MeshStreamMux,
@@ -54,8 +67,12 @@ impl MeshServer {
     ) -> io::Result<Self> {
         let listener = mux.listen(PORT_NORMFS).await.map_err(io::Error::other)?;
         if access == MeshAccess::All {
-            log::warn!("All authenticated mesh peers can read and write NormFS queues");
+            log::warn!(
+                "All authenticated Mesh peers can read all queues and write application queues"
+            );
         }
+        let id = mux.handle().local_node_id();
+        *normfs.mesh_listeners.lock().unwrap().entry(id).or_default() += 1;
         Ok(Self {
             listener,
             handle: mux.handle().clone(),
@@ -78,7 +95,7 @@ impl MeshServer {
         // A stream can arrive before the first peer event finishes. Prepare
         // the writer before sampling paths, so the first sample never waits
         // for storage while a newer one is already available.
-        self.normfs.connection_log.start(&self.normfs).await?;
+        self.normfs.start_connection_log().await?;
         let watch = sessions::watch(
             self.normfs.clone(),
             self.handle.clone(),

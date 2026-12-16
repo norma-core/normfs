@@ -16,6 +16,7 @@ struct CSetup {
     instance_id_bytes: CSpan,
     instance_id: CSpan,
     mesh_peer_id: CSpan,
+    mesh_status: c_int,
     present: c_int,
 }
 
@@ -194,6 +195,11 @@ impl<'a> SetupResponse<'a> {
     /// The server's raw ncmesh NodeId, empty if the server omitted it.
     pub fn mesh_peer_id(&self) -> Bytes {
         self.c.mesh_peer_id.bytes(self.buf)
+    }
+
+    /// The listener state is independent of the persistent identity.
+    pub fn mesh_status(&self) -> super::MeshStatus {
+        super::MeshStatus::try_from(self.c.mesh_status).unwrap_or_default()
     }
 }
 

@@ -5,7 +5,7 @@ use bytes::Bytes;
 
 use crate::proto::ffi::{c_id, c_opt, CBytes, CId};
 pub(crate) use crate::proto::EncodeError as ResponseError;
-use crate::proto::{read_response, write_response, Encoding, PingRequest};
+use crate::proto::{read_response, write_response, Encoding, MeshStatus, PingRequest};
 
 const NORMFS_RESPONSE_OK: c_int = 0;
 const NORMFS_RESPONSE_ERR_BAD_LENGTH: c_int = 1;
@@ -19,6 +19,7 @@ struct CSetupResponse {
     instance_id_bytes: CBytes,
     instance_id: CBytes,
     mesh_peer_id: CBytes,
+    mesh_status: c_int,
     size: usize,
 }
 
@@ -66,7 +67,7 @@ struct CServerResponse {
     size: usize,
 }
 
-const _: () = assert!(std::mem::size_of::<CSetupResponse>() == 64);
+const _: () = assert!(std::mem::size_of::<CSetupResponse>() == 72);
 const _: () = assert!(std::mem::size_of::<CPingRequest>() == 24);
 const _: () = assert!(std::mem::size_of::<CPingResponse>() == 32);
 const _: () = assert!(std::mem::size_of::<CWriteResponse>() == 40);
@@ -87,6 +88,7 @@ pub enum Response<'a> {
         instance_id_bytes: &'a [u8],
         instance_id: &'a str,
         mesh_peer_id: &'a [u8],
+        mesh_status: MeshStatus,
     },
     Ping {
         local_stamp_ns: u64,
@@ -144,12 +146,14 @@ impl Response<'_> {
                 instance_id_bytes,
                 instance_id,
                 mesh_peer_id,
+                mesh_status,
             } => {
                 setup = Some(CSetupResponse {
                     version,
                     instance_id_bytes: CBytes::of(instance_id_bytes),
                     instance_id: CBytes::of(instance_id.as_bytes()),
                     mesh_peer_id: CBytes::of(mesh_peer_id),
+                    mesh_status: mesh_status.into(),
                     size: 0,
                 });
             }

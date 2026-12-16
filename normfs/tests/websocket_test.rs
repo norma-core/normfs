@@ -20,15 +20,21 @@ async fn serve(fs: Arc<NormFS>) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
+        let (stream, peer) = listener.accept().await.unwrap();
         let service = service_fn(move |mut request| {
             let fs = fs.clone();
             async move {
                 let (response, upgrade) = fastwebsockets::upgrade::upgrade(&mut request).unwrap();
                 tokio::spawn(async move {
                     let ws = upgrade.await.unwrap();
-                    let _ =
-                        normfs::server::websocket::handle_websocket(ws, fs, "test".into()).await;
+                    let _ = normfs::server::websocket::handle_websocket_from(
+                        ws,
+                        fs,
+                        "test".into(),
+                        Some(peer),
+                        Some(addr),
+                    )
+                    .await;
                 });
                 Ok::<_, std::convert::Infallible>(response)
             }
@@ -115,10 +121,99 @@ async fn setup_reports_mesh_peer_id() {
     stream.write_all(&frame(&request)).await.unwrap();
     let response = read_response(&mut stream).await;
     let setup = response.setup().unwrap();
+    assert_eq!(setup.mesh_status(), normfs::proto::MeshStatus::Disabled);
     assert_eq!(
         setup.mesh_peer_id().as_ref(),
         fs.get_mesh_peer_id().as_bytes()
     );
+}
+
+#[tokio::test]
+async fn websocket_can_read_the_counter_then_follow_tcp_opens_and_closes() {
+    use normfs::connections::{CloseReason, Service};
+    use normfs::proto::connections::{Event, Kind};
+    use normfs::proto::{Offset, OffsetType};
+    use normfs::server::Server;
+    use read_response::Result::{RrEnd, RrEntry, RrStart};
+
+    fn request(id: u64, offset: OffsetType, raw: &[u8], limit: u64) -> Vec<u8> {
+        frame(
+            &Request::Read {
+                read_id: id,
+                queue_id: normfs::CONNECTIONS_QUEUE,
+                offset: Some(Offset {
+                    id: Some(raw),
+                    r#type: offset as i32,
+                }),
+                limit,
+                step: 1,
+                accept_encodings: &[],
+            }
+            .encode()
+            .unwrap(),
+        )
+    }
+
+    async fn event(ws: &mut TcpStream, kind: Kind, count: u32) -> Event {
+        let response = read_response(ws).await;
+        let entry = response.read().unwrap();
+        assert_eq!(entry.result(), RrEntry);
+        let event = Event::decode(entry.data()).unwrap();
+        assert_eq!(event.kind(), kind);
+        assert_eq!(event.active_count(), count);
+        event
+    }
+
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let dir = TempDir::new().unwrap();
+        let fs = memory_fs(&dir, QueueSettings::default()).await;
+        let ws_addr = serve(fs.clone()).await;
+        let mut ws = connect(ws_addr).await;
+        ws.write_all(&request(1, OffsetType::OtShiftFromTail, &[0], 1))
+            .await
+            .unwrap();
+        assert_eq!(
+            read_response(&mut ws).await.read().unwrap().result(),
+            RrStart
+        );
+        let tail = event(&mut ws, Kind::Connected, 1).await;
+        assert_eq!(tail.service(), Service::WebSocket);
+        assert_eq!(tail.local(), ws_addr.to_string());
+        assert_eq!(tail.remote(), ws.local_addr().unwrap().to_string());
+        assert_eq!(read_response(&mut ws).await.read().unwrap().result(), RrEnd);
+
+        ws.write_all(&request(2, OffsetType::OtAbsolute, tail.startup_id(), 0))
+            .await
+            .unwrap();
+        assert_eq!(
+            read_response(&mut ws).await.read().unwrap().result(),
+            RrStart
+        );
+        let startup = event(&mut ws, Kind::Started, 0).await;
+        assert_eq!(startup.startup_id(), tail.startup_id());
+        let observer = event(&mut ws, Kind::Connected, 1).await;
+        assert_eq!(observer.connection_id(), tail.connection_id());
+
+        let server = Server::new("127.0.0.1:0".parse().unwrap(), fs.clone())
+            .await
+            .unwrap();
+        let tcp_addr = server.local_addr().unwrap();
+        let worker = tokio::spawn(async move { server.run().await });
+        let tcp = TcpStream::connect(tcp_addr).await.unwrap();
+        let opened = event(&mut ws, Kind::Connected, 2).await;
+        assert_eq!(opened.service(), Service::NormFs);
+        assert_eq!(opened.remote(), tcp.local_addr().unwrap().to_string());
+        drop(tcp);
+        let closed = event(&mut ws, Kind::Disconnected, 1).await;
+        assert_eq!(closed.startup_id(), tail.startup_id());
+        assert_eq!(closed.connection_id(), opened.connection_id());
+        assert_eq!(closed.close_reason(), CloseReason::EndOfStream);
+        worker.abort();
+        drop(ws);
+        fs.close().await.unwrap();
+    })
+    .await
+    .expect("WebSocket connection feed stalled");
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@ use ncmesh::stream::{MeshStream, MeshStreamMux, PORT_NORMFS};
 use ncmesh::MeshAddress;
 use normfs::connections::{CloseReason, Service, Transport};
 use normfs::proto::connections::{Event, Kind};
-use normfs::proto::{read_response, Request, ServerResponse};
+use normfs::proto::{read_response, MeshStatus, Request, ServerResponse};
 use normfs::server::mesh::{MeshAccess, MeshConfig, MeshServer};
 use normfs::{NormFS, QueueSettings, CONNECTIONS_QUEUE};
 use std::net::SocketAddr;
@@ -32,13 +32,48 @@ async fn recv(stream: &mut MeshStream) -> ServerResponse {
     ServerResponse::decode(payload.into()).unwrap()
 }
 
+async fn open_connections(fs: &NormFS) -> Vec<Event> {
+    let queue = fs.resolve(CONNECTIONS_QUEUE);
+    let Ok(last) = fs.get_last_id(&queue) else {
+        return Vec::new();
+    };
+    let count = last.to_u64().unwrap() + 1;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(count as usize);
+    fs.read(
+        &queue,
+        normfs::ReadPosition::Absolute(normfs::UintN::zero()),
+        count,
+        1,
+        tx,
+    )
+    .await
+    .unwrap();
+    let mut active = std::collections::BTreeMap::new();
+    for _ in 0..count {
+        let event = Event::decode(rx.recv().await.unwrap().data).unwrap();
+        let expected = event.active_count() as usize;
+        match event.kind() {
+            Kind::Started => active.clear(),
+            Kind::Disconnected => {
+                assert!(active.remove(event.connection_id()).is_some());
+            }
+            Kind::Connected | Kind::PathChanged | Kind::Upgraded | Kind::Status => {
+                active.insert(event.connection_id().to_vec(), event);
+            }
+            Kind::Unspecified => panic!("unspecified connection event"),
+        }
+        assert_eq!(active.len(), expected);
+    }
+    active.into_values().collect()
+}
+
 // Session and stream opens can interleave and a closed peer may reconnect
 // immediately. Read a complete prefix over the authenticated stream and match
 // events by the server's connection ID, independently of other traffic.
 async fn history_through(
     fs: &NormFS,
     stream: &mut MeshStream,
-    id: [u8; 16],
+    id: &[u8],
     kind: Kind,
 ) -> Vec<Bytes> {
     let queue = fs.resolve(CONNECTIONS_QUEUE);
@@ -89,20 +124,16 @@ async fn history_through(
 }
 
 async fn assert_read_only(stream: &mut MeshStream, records: &[Bytes]) {
-    // A reader cannot copy a genuine record back into either view,
-    // even with a fully valid protobuf.
-    for queue_id in [CONNECTIONS_QUEUE, normfs::LIVE_CONNECTIONS_QUEUE] {
-        send(
-            stream,
-            Request::Write {
-                write_id: 9,
-                queue_id,
-                packets: records,
-            },
-        )
-        .await;
-        assert_ne!(recv(stream).await.write().unwrap().result_value(), 0);
-    }
+    send(
+        stream,
+        Request::Write {
+            write_id: 9,
+            queue_id: CONNECTIONS_QUEUE,
+            packets: records,
+        },
+    )
+    .await;
+    assert_ne!(recv(stream).await.write().unwrap().result_value(), 0);
 }
 
 async fn assert_denied(dialer: &MeshStreamMux, id: ncmesh::NodeId) {
@@ -165,59 +196,30 @@ async fn exchange(relay: Option<SocketAddr>) {
     assert_eq!(setup.mesh_peer_id().as_ref(), stream.peer_id().as_bytes());
     assert_eq!(setup.instance_id_bytes(), fs.get_instance_id_bytes());
 
-    let session = fs
-        .connections()
+    assert_eq!(setup.mesh_status(), MeshStatus::Enabled);
+    assert_eq!(fs.mesh_status(id), MeshStatus::Enabled);
+    if id != fs.get_mesh_peer_id() {
+        assert_eq!(fs.mesh_status(fs.get_mesh_peer_id()), MeshStatus::Disabled);
+    }
+    let session = open_connections(&fs)
+        .await
         .into_iter()
-        .find(|r| r.service == Service::NormFs)
+        .find(|r| r.service() == Service::NormFs)
         .unwrap();
-    assert_eq!(session.path.local_id, Some(id));
-    assert_eq!(session.path.peer_id, Some(client.local_node_id()));
-    assert_eq!(session.stream_id, Some(stream.stream_id()));
-    assert_eq!(session.virtual_port, Some(PORT_NORMFS));
+    assert_eq!(session.local_id(), id.as_bytes());
+    assert_eq!(session.peer_id(), client.local_node_id().as_bytes());
+    assert_eq!(session.stream_id(), stream.stream_id());
+    assert_eq!(session.virtual_port(), u32::from(PORT_NORMFS));
     if let Some(addr) = relay {
-        assert_eq!(session.path.transport, Transport::RelayUdp);
-        assert_eq!(session.path.remote, Some(addr));
-        assert_eq!(session.path.trace.unwrap().hops().len(), 1);
+        assert_eq!(session.transport(), Transport::RelayUdp);
+        assert_eq!(session.remote(), addr.to_string());
+        assert_eq!(session.via().len(), 8);
     } else {
-        assert_eq!(session.path.transport, Transport::DirectUdp);
-        assert!(session.path.trace.is_none());
-        assert_eq!(session.path.remote, Some(client.local_addr()));
+        assert_eq!(session.transport(), Transport::DirectUdp);
+        assert!(session.via().is_empty());
+        assert_eq!(session.remote(), client.local_addr().to_string());
     }
-    // A snapshot ends even with a zero limit and returns no saved peers.
-    send(
-        &mut stream,
-        Request::Read {
-            read_id: 5,
-            queue_id: normfs::LIVE_CONNECTIONS_QUEUE,
-            offset: None,
-            limit: 0,
-            step: 1,
-            accept_encodings: &[],
-        },
-    )
-    .await;
-    assert_eq!(
-        recv(&mut stream).await.read().unwrap().result(),
-        read_response::Result::RrStart
-    );
-    let mut found = false;
-    loop {
-        let response = recv(&mut stream).await;
-        let entry = response.read().unwrap();
-        if entry.result() == read_response::Result::RrEnd {
-            break;
-        }
-        assert_eq!(entry.result(), read_response::Result::RrEntry);
-        let event = Event::decode(entry.data()).unwrap();
-        assert_eq!(event.kind(), Kind::Live);
-        assert_eq!(event.peer_id(), client.local_node_id().as_bytes());
-        if event.connection_id() == session.id {
-            found = true;
-        }
-    }
-    assert!(found);
-    // The stream's own record must include the authenticated endpoint.
-    let records = history_through(&fs, &mut stream, session.id, Kind::Connected).await;
+    let records = history_through(&fs, &mut stream, session.connection_id(), Kind::Connected).await;
     let event = Event::decode(records[0].clone()).unwrap();
     assert_eq!(event.kind(), Kind::Connected);
     assert_eq!(event.peer_id(), client.local_node_id().as_bytes());
@@ -269,11 +271,19 @@ async fn exchange(relay: Option<SocketAddr>) {
     // A bad frame must close just this stream. The session remains authenticated.
     stream.write_u64_le(u64::MAX).await.unwrap();
     assert!(stream.read_u8().await.is_err());
-    while fs.connections().iter().any(|c| c.id == session.id) {
+    while open_connections(&fs)
+        .await
+        .iter()
+        .any(|c| c.connection_id() == session.connection_id())
+    {
         tokio::task::yield_now().await;
     }
     serving.abort();
     assert!(serving.await.unwrap_err().is_cancelled());
+    assert_eq!(fs.mesh_status(id), MeshStatus::Disabled);
+    while !open_connections(&fs).await.is_empty() {
+        tokio::task::yield_now().await;
+    }
 
     let restricted = MeshServer::new(&mux, fs.clone(), MeshAccess::Only(Vec::new()))
         .await
@@ -281,7 +291,7 @@ async fn exchange(relay: Option<SocketAddr>) {
     let serving = tokio::spawn(restricted.run());
     assert_denied(&dialer, id).await;
     assert!(client.peer_status(id).await.unwrap().connected);
-    assert!(fs.connections().is_empty());
+    assert!(open_connections(&fs).await.is_empty());
     serving.abort();
     dialer.shutdown().await;
     mux.shutdown().await;
@@ -314,10 +324,10 @@ async fn idle_mesh_peers_keep_the_last_path_and_their_own_close_code() {
             .await
             .unwrap();
         let mut stream = reader_mux.connect(id, PORT_NORMFS).await.unwrap();
-        while fs.connections().len() != 2 {
+        while open_connections(&fs).await.len() != 2 {
             tokio::task::yield_now().await;
         }
-        let reader_ids: Vec<_> = fs.connections().iter().map(|c| c.id).collect();
+        let reader_sessions = open_connections(&fs).await;
         for code in [0u8, 17] {
             let cfg = MeshServiceConfig::new(dir.path().join(format!("peer-{code}")), local);
             let (client, events, worker) = MeshService::start(cfg).await.unwrap();
@@ -328,33 +338,35 @@ async fn idle_mesh_peers_keep_the_last_path_and_their_own_close_code() {
                 .unwrap();
             dialer.wait_peer_connected(id, TIMEOUT).await.unwrap();
             let open = loop {
-                if let Some(row) = fs
-                    .connections()
+                if let Some(row) = open_connections(&fs)
+                    .await
                     .into_iter()
-                    .find(|c| c.path.peer_id == Some(client.local_node_id()))
+                    .find(|c| c.peer_id() == client.local_node_id().as_bytes())
                 {
                     break row;
                 }
                 tokio::task::yield_now().await;
             };
-            assert_eq!(open.service, Service::MeshSession);
+            assert_eq!(open.service(), Service::MeshSession);
             client.close_peer(id, code).await.unwrap();
-            let records = history_through(&fs, &mut stream, open.id, Kind::Disconnected).await;
-            let live = fs.connections();
-            assert!(!live.iter().any(|c| c.id == open.id));
-            for reader_id in &reader_ids {
+            let records =
+                history_through(&fs, &mut stream, open.connection_id(), Kind::Disconnected).await;
+            let live = open_connections(&fs).await;
+            assert_eq!(live.len(), reader_sessions.len());
+            for record in &reader_sessions {
                 assert!(live
                     .iter()
-                    .any(|c| c.id == *reader_id && c.path.peer_id == Some(reader.local_node_id())));
+                    .any(|c| c.connection_id() == record.connection_id()
+                        && c.peer_id() == reader.local_node_id().as_bytes()));
             }
-            assert_eq!(records.len(), 2);
             let first = Event::decode(records[0].clone()).unwrap();
-            let last = Event::decode(records[1].clone()).unwrap();
+            let last = Event::decode(records.last().unwrap().clone()).unwrap();
+            assert_eq!(last.active_count(), 2);
             assert_eq!(first.kind(), Kind::Connected);
             assert_eq!(first.peer_code(), None);
-            assert_eq!(first.connection_id(), open.id);
+            assert_eq!(first.connection_id(), open.connection_id());
             assert_eq!(last.kind(), Kind::Disconnected);
-            assert_eq!(last.connection_id(), open.id);
+            assert_eq!(last.connection_id(), open.connection_id());
             assert_eq!(last.close_reason(), CloseReason::PeerClosed);
             assert_eq!(last.peer_code(), Some(code));
             assert_eq!(last.peer_id(), client.local_node_id().as_bytes());
@@ -461,10 +473,13 @@ async fn embedded_endpoint_allows_a_new_peer_then_restricts_it_on_restart() {
                 .await;
                 let pong = recv(&mut stream).await.ping().unwrap();
                 assert_eq!(pong.request.unwrap().sequence, 42);
-                let rows = fs.connections();
-                assert!(rows.iter().any(|c| c.service == Service::NormFs));
-                assert!(rows.iter().any(|c| c.service == Service::MeshSession
-                    && c.path.peer_id == Some(client.local_node_id())));
+                while open_connections(&fs).await.len() != 2 {
+                    tokio::task::yield_now().await;
+                }
+                let rows = open_connections(&fs).await;
+                assert!(rows.iter().any(|c| c.service() == Service::NormFs));
+                assert!(rows.iter().any(|c| c.service() == Service::MeshSession
+                    && c.peer_id() == client.local_node_id().as_bytes()));
                 previous = Some(id);
             }
             dialer.shutdown().await;
@@ -472,7 +487,8 @@ async fn embedded_endpoint_allows_a_new_peer_then_restricts_it_on_restart() {
             worker.await.unwrap();
             stop.send(()).unwrap();
             task.await.unwrap().unwrap();
-            while !fs.connections().is_empty() {
+            assert_eq!(fs.mesh_status(id), MeshStatus::Disabled);
+            while !open_connections(&fs).await.is_empty() {
                 tokio::task::yield_now().await;
             }
         }

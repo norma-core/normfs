@@ -1,8 +1,8 @@
-//! Connection lifecycle of the hosted services. One instance owns both
-//! the current list and the ordered, server-written connection queue.
-use crate::proto::connections::{encode, Kind};
+//! One ordered connection log for every service hosted by this instance.
+use crate::proto::connections::{encode, started, Kind};
 pub use crate::proto::connections::{CloseReason, Service, Transport};
-use crate::{NormFS, Persist, Placer, PoolKind, QueueConfig, QueueId};
+use crate::{NormFS, Persist, Placer, PoolKind, QueueConfig, QueueId, UintN};
+use bytes::Bytes;
 use ncmesh::service::{MeshHandle, PeerStatus, TransportKind};
 use ncmesh::stream::MeshStream;
 use ncmesh::{NodeId, RelayTrace};
@@ -15,9 +15,8 @@ use tokio::sync::{mpsc, oneshot, OnceCell};
 use tokio::task::JoinHandle;
 
 pub const CONNECTIONS_QUEUE: &str = "normfs/connections";
-/// Finite read-only view. Every read enumerates a fresh snapshot from
-/// zero, so a client can inspect the live set even after log rotation.
-pub const LIVE_CONNECTIONS_QUEUE: &str = "normfs/connections/live";
+
+const STATUS_INTERVAL_NS: u64 = 60_000_000_000;
 
 pub(crate) fn queue_config(default: QueueConfig, cloud: bool) -> QueueConfig {
     // Even in cloud-direct mode the server needs to log the connections
@@ -93,10 +92,9 @@ impl ConnectionPath {
 
 /// A snapshot of one connection. Multiple streams may share a Mesh session.
 #[derive(Clone, Debug)]
-pub struct ConnectionInfo {
+pub(crate) struct ConnectionInfo {
     pub id: [u8; 16],
     pub service: Service,
-    pub opened_ns: u64,
     pub duration_ns: u64,
     pub stream_id: Option<u64>,
     pub virtual_port: Option<u16>,
@@ -108,10 +106,14 @@ pub struct ConnectionInfo {
 struct Active {
     info: ConnectionInfo,
     start: u64,
+    reported_ns: u64,
+    reported_sample: (Option<u64>, Option<u32>),
 }
 
 impl Active {
-    fn snapshot(&self, stamp: Stamp) -> ConnectionInfo {
+    fn snapshot(&mut self, stamp: Stamp) -> ConnectionInfo {
+        self.reported_ns = stamp.monotonic_stamp_ns;
+        self.reported_sample = (self.info.rtt_ms, self.info.loss_bp);
         let mut info = self.info.clone();
         info.duration_ns = stamp.monotonic_stamp_ns.saturating_sub(self.start);
         info
@@ -158,8 +160,29 @@ impl Registry {
         Ok(rx)
     }
 
+    fn report_measurements(&mut self, stamp: Stamp) -> io::Result<()> {
+        let tx = self.tx.as_ref().ok_or_else(closing)?;
+        for active in self.active.values_mut() {
+            if active.reported_sample == (active.info.rtt_ms, active.info.loss_bp)
+                || stamp.monotonic_stamp_ns.saturating_sub(active.reported_ns) < STATUS_INTERVAL_NS
+            {
+                continue;
+            }
+            tx.send(Change {
+                info: active.snapshot(stamp),
+                kind: Kind::Status,
+                stamp: stamp.local_stamp_ns,
+                close: CloseReason::Unspecified,
+                code: 0,
+                done: None,
+            })
+            .map_err(|_| closing())?;
+        }
+        Ok(())
+    }
+
     fn remove(&mut self, id: &[u8; 16], close: CloseReason, code: u8) {
-        let Some(active) = self.active.remove(id) else {
+        let Some(mut active) = self.active.remove(id) else {
             return;
         };
         let stamp = Stamp::now();
@@ -186,15 +209,27 @@ async fn write(
     queue: QueueId,
     placer: Placer,
     max_record: usize,
+    startup_id: Bytes,
     mut rx: mpsc::UnboundedReceiver<Change>,
 ) -> io::Result<()> {
+    // Only the writer sees the exact prefix a remote reader can replay.
+    // The registry can already have accepted or closed later connections.
+    let mut count = 0u32;
     while let Some(change) = rx.recv().await {
+        count = match change.kind {
+            Kind::Connected => count.checked_add(1),
+            Kind::Disconnected => count.checked_sub(1),
+            _ => Some(count),
+        }
+        .ok_or_else(|| io::Error::other("invalid connection count"))?;
         let data = encode(
             &change.info,
             change.kind,
             change.stamp,
             change.close,
             change.code,
+            count,
+            &startup_id,
         )
         .map_err(io::Error::other)?;
         if data.len() > max_record {
@@ -214,22 +249,20 @@ async fn write(
 
 pub(crate) struct Log {
     pub(crate) queue: QueueId,
-    pub(crate) live: QueueId,
     ready: OnceCell<()>,
     state: Arc<Mutex<Registry>>,
 }
 
 impl Log {
-    pub(crate) fn new(queue: QueueId, live: QueueId) -> Self {
+    pub(crate) fn new(queue: QueueId) -> Self {
         Self {
             queue,
-            live,
             ready: OnceCell::new(),
             state: Arc::default(),
         }
     }
 
-    pub(crate) async fn start(&self, fs: &NormFS) -> io::Result<()> {
+    async fn start(&self, fs: &NormFS) -> io::Result<()> {
         self.ready
             .get_or_try_init(|| async {
                 fs.ensure_queue_exists_for_write(&self.queue)
@@ -237,6 +270,23 @@ impl Log {
                     .map_err(io::Error::other)?;
                 let max = normfs_wal::max_record_len(fs.page_size_for(&self.queue))
                     .min(fs.settings.max_memory_usage);
+                if self.state.lock().unwrap().stopped {
+                    return Err(closing());
+                }
+                // This reserved queue has one writer. OnceCell excludes a
+                // second startup until the marker and its self-reference agree.
+                let id = fs
+                    .mem
+                    .get_last_id(&self.queue)
+                    .ok_or_else(closing)?
+                    .as_ref()
+                    .map_or_else(UintN::zero, UintN::increment);
+                let startup_id = id.value_to_bytes();
+                let boot =
+                    started(Stamp::now().local_stamp_ns, &startup_id).map_err(io::Error::other)?;
+                if boot.len() > max || fs.placer.append(&self.queue, boot).await != Some(id) {
+                    return Err(io::Error::other("could not append server startup"));
+                }
                 let mut state = self.state.lock().unwrap();
                 if state.stopped {
                     return Err(closing());
@@ -247,6 +297,7 @@ impl Log {
                     self.queue.clone(),
                     fs.placer.clone(),
                     max,
+                    startup_id,
                     rx,
                 )));
                 Ok(())
@@ -330,55 +381,10 @@ impl Connection {
 }
 
 impl NormFS {
-    /// All active server connections, including idle Mesh sessions. Reading
-    /// the snapshot does not open a queue or emit another connection event.
-    pub fn connections(&self) -> Vec<ConnectionInfo> {
-        let state = self.connection_log.state.lock().unwrap();
-        let now = Stamp::now();
-        let mut rows: Vec<_> = state.active.values().map(|a| a.snapshot(now)).collect();
-        rows.sort_by_key(|r| r.opened_ns);
-        rows
-    }
-
-    pub(crate) async fn read_connections(
-        &self,
-        position: crate::ReadPosition,
-        limit: u64,
-        step: u64,
-        sender: mpsc::Sender<crate::ReadEntry>,
-    ) -> Result<bool, crate::Error> {
-        let rows = self.connections();
-        let offset = position.offset().to_u64().unwrap_or(u64::MAX) as usize;
-        let start = match position {
-            crate::ReadPosition::Absolute(_) => offset,
-            crate::ReadPosition::ShiftFromTail(_) => {
-                rows.len().saturating_sub(1).saturating_sub(offset)
-            }
-        };
-        let take = if limit == 0 {
-            rows.len()
-        } else {
-            limit as usize
-        };
-        for (index, row) in rows
-            .iter()
-            .enumerate()
-            .skip(start)
-            .step_by(usize::try_from(step).unwrap_or(usize::MAX).max(1))
-            .take(take)
-        {
-            let bytes = encode(row, Kind::Live, row.opened_ns, CloseReason::Unspecified, 0)
-                .map_err(|e| crate::Error::Io(io::Error::other(e)))?;
-            let entry = crate::ReadEntry::new(
-                crate::UintN::from(index as u64),
-                bytes,
-                crate::DataSource::Memory,
-            );
-            if sender.send(entry).await.is_err() {
-                break;
-            }
-        }
-        Ok(false)
+    /// Publish one startup boundary shared by all listeners on this instance.
+    /// Embedded servers may call this before accepting their first connection.
+    pub async fn start_connection_log(&self) -> io::Result<()> {
+        self.connection_log.start(self).await
     }
 
     pub(crate) async fn connected(
@@ -399,7 +405,6 @@ impl NormFS {
                 id,
                 service,
                 path,
-                opened_ns: stamp.local_stamp_ns,
                 duration_ns: 0,
                 stream_id: stream.map(|s| s.0),
                 virtual_port: stream.map(|s| s.1),
@@ -410,8 +415,10 @@ impl NormFS {
             state.active.insert(
                 id,
                 Active {
+                    reported_sample: (info.rtt_ms, info.loss_bp),
                     info,
                     start: stamp.monotonic_stamp_ns,
+                    reported_ns: stamp.monotonic_stamp_ns,
                 },
             );
             ack
@@ -426,7 +433,8 @@ impl NormFS {
         Ok(guard)
     }
 
-    pub(crate) async fn socket_connected(
+    /// Track an accepted socket using its OS endpoints, including through an HTTP upgrade.
+    pub async fn track_socket(
         &self,
         service: Service,
         remote: Option<SocketAddr>,
@@ -466,6 +474,16 @@ impl NormFS {
         .await
     }
 
+    // A changed measurement can settle before the sampling interval ends.
+    // Flush it even if no further peer event arrives.
+    pub(crate) fn report_measurements(&self, stamp: Stamp) -> io::Result<()> {
+        self.connection_log
+            .state
+            .lock()
+            .unwrap()
+            .report_measurements(stamp)
+    }
+
     pub(crate) async fn update_mesh_path(
         &self,
         path: ConnectionPath,
@@ -482,15 +500,19 @@ impl NormFS {
                 }
                 info.rtt_ms = status.and_then(|s| s.rtt_ms);
                 info.loss_bp = status.and_then(|s| s.loss_bp);
-                // Changing probe statistics must not create a queue record.
-                if info.path != path {
+                let kind = if info.path != path {
                     info.path = path.clone();
-                    changed.push(active.snapshot(now));
-                }
+                    Kind::PathChanged
+                } else if active.reported_sample.1.is_none() && info.loss_bp.is_some() {
+                    Kind::Status
+                } else {
+                    continue;
+                };
+                changed.push((active.snapshot(now), kind));
             }
             let mut last = None;
-            for snapshot in changed {
-                last = Some(state.send(snapshot, Kind::PathChanged, now)?);
+            for (snapshot, kind) in changed {
+                last = Some(state.send(snapshot, kind, now)?);
             }
             last
         };

@@ -97,7 +97,7 @@ pub async fn handle_websocket_from(
     local: Option<SocketAddr>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let connection = normfs
-        .socket_connected(Service::WebSocket, remote, local)
+        .track_socket(Service::WebSocket, remote, local)
         .await?;
     handle_tracked_websocket(ws, normfs, client_id, connection).await
 }

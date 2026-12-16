@@ -13,7 +13,8 @@ const (
 	Kind_CK_DISCONNECTED Kind = 2
 	Kind_CK_PATH_CHANGED Kind = 3
 	Kind_CK_UPGRADED     Kind = 4
-	Kind_CK_LIVE         Kind = 5
+	Kind_CK_STATUS       Kind = 5
+	Kind_CK_STARTED      Kind = 6
 )
 
 func (e Kind) String() string {
@@ -28,8 +29,10 @@ func (e Kind) String() string {
 		return "CK_PATH_CHANGED"
 	case Kind_CK_UPGRADED:
 		return "CK_UPGRADED"
-	case Kind_CK_LIVE:
-		return "CK_LIVE"
+	case Kind_CK_STATUS:
+		return "CK_STATUS"
+	case Kind_CK_STARTED:
+		return "CK_STARTED"
 	default:
 		return ""
 	}
@@ -759,6 +762,8 @@ const (
 	wireEvent_Measurement  gremlin.ProtoWireNumber = 9
 	wireEvent_CloseReason  gremlin.ProtoWireNumber = 10
 	wireEvent_PeerCode     gremlin.ProtoWireNumber = 11
+	wireEvent_ActiveCount  gremlin.ProtoWireNumber = 12
+	wireEvent_StartupId    gremlin.ProtoWireNumber = 13
 )
 
 type EventReader struct {
@@ -775,6 +780,8 @@ type EventReader struct {
 	dataMeasurement  *MeasurementReader
 	dataCloseReason  CloseReason
 	dataPeerCode     uint32
+	dataActiveCount  uint32
+	dataStartupId    []byte
 
 	offsetKind         int
 	offsetConnectionId int
@@ -787,6 +794,8 @@ type EventReader struct {
 	offsetMeasurement  int
 	offsetCloseReason  int
 	offsetPeerCode     int
+	offsetActiveCount  int
+	offsetStartupId    int
 
 	parsedKind         bool
 	parsedConnectionId bool
@@ -799,6 +808,8 @@ type EventReader struct {
 	parsedMeasurement  bool
 	parsedCloseReason  bool
 	parsedPeerCode     bool
+	parsedActiveCount  bool
+	parsedStartupId    bool
 }
 
 func NewEventReader() *EventReader {
@@ -1069,6 +1080,52 @@ func (m *EventReader) readPeerCode() uint32 {
 	return entry
 }
 
+func (m *EventReader) GetActiveCount() uint32 {
+	if m == nil {
+		return 0
+	}
+	return m.readActiveCount()
+}
+
+func (m *EventReader) readActiveCount() uint32 {
+	if m.parsedActiveCount {
+		return m.dataActiveCount
+	}
+	wOffset := m.offsetActiveCount
+
+	var entry uint32
+	if wOffset > 0 {
+		entry = m.buf.ReadUint32(wOffset)
+	}
+
+	m.dataActiveCount = entry
+	m.parsedActiveCount = true
+	return entry
+}
+
+func (m *EventReader) GetStartupId() []byte {
+	if m == nil {
+		return nil
+	}
+	return m.readStartupId()
+}
+
+func (m *EventReader) readStartupId() []byte {
+	if m.parsedStartupId {
+		return m.dataStartupId
+	}
+	wOffset := m.offsetStartupId
+
+	var entry []byte
+	if wOffset > 0 {
+		entry = m.buf.ReadBytes(wOffset)
+	}
+
+	m.dataStartupId = entry
+	m.parsedStartupId = true
+	return entry
+}
+
 func (m *EventReader) Unmarshal(data []byte) error {
 	m.buf = gremlin.NewReader(data)
 	offset := 0
@@ -1102,6 +1159,10 @@ func (m *EventReader) Unmarshal(data []byte) error {
 			m.offsetCloseReason = offset
 		case wireEvent_PeerCode:
 			m.offsetPeerCode = offset
+		case wireEvent_ActiveCount:
+			m.offsetActiveCount = offset
+		case wireEvent_StartupId:
+			m.offsetStartupId = offset
 		}
 
 		offset, err = m.buf.SkipData(offset, wire)
@@ -1144,6 +1205,8 @@ func (m *EventReader) ToStruct() *Event {
 	}
 	res.CloseReason = m.GetCloseReason()
 	res.PeerCode = m.GetPeerCode()
+	res.ActiveCount = m.GetActiveCount()
+	res.StartupId = m.GetStartupId()
 
 	return res
 }
@@ -1167,6 +1230,8 @@ type Event struct {
 	Measurement  *Measurement `json:"measurement,omitempty"`
 	CloseReason  CloseReason  `json:"close_reason,omitempty"`
 	PeerCode     uint32       `json:"peer_code,omitempty"`
+	ActiveCount  uint32       `json:"active_count,omitempty"`
+	StartupId    []byte       `json:"startup_id,omitempty"`
 }
 
 func (s *Event) Marshal() []byte {
@@ -1224,6 +1289,12 @@ func (s *Event) MarshalTo(res *gremlin.Writer) {
 	if s.PeerCode != 0 {
 		res.AppendUint32(wireEvent_PeerCode, s.PeerCode)
 	}
+	if s.ActiveCount != 0 {
+		res.AppendUint32(wireEvent_ActiveCount, s.ActiveCount)
+	}
+	if len(s.StartupId) != 0 {
+		res.AppendBytes(wireEvent_StartupId, s.StartupId)
+	}
 }
 
 func (s *Event) Copy() *Event {
@@ -1246,6 +1317,8 @@ func (s *Event) Copy() *Event {
 	}
 	res.CloseReason = s.CloseReason
 	res.PeerCode = s.PeerCode
+	res.ActiveCount = s.ActiveCount
+	res.StartupId = s.StartupId
 
 	return res
 }
@@ -1324,6 +1397,19 @@ func (s *Event) XXX_PbContentSize() int {
 	if s.PeerCode != 0 {
 		var entrySize = 0
 		entrySize = gremlin.SizeTag(wireEvent_PeerCode) + gremlin.SizeUint32(s.PeerCode)
+		size += entrySize
+	}
+
+	if s.ActiveCount != 0 {
+		var entrySize = 0
+		entrySize = gremlin.SizeTag(wireEvent_ActiveCount) + gremlin.SizeUint32(s.ActiveCount)
+		size += entrySize
+	}
+
+	if len(s.StartupId) != 0 {
+		var entrySize = 0
+		entrySize = gremlin.SizeBytes(s.StartupId)
+		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireEvent_StartupId)
 		size += entrySize
 	}
 

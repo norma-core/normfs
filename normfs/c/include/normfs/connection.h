@@ -36,6 +36,8 @@ struct normfs_connection {
 	uint32_t loss_bp;
 	int64_t close_reason;
 	uint32_t peer_code;
+	uint32_t active_count;
+	struct normfs_wire_span startup_id;
 };
 
 int normfs_connection_decode(const uint8_t *buf, size_t len, struct normfs_connection *out);

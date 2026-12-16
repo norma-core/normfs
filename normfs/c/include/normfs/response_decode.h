@@ -11,6 +11,7 @@ struct normfs_response_setup {
 	struct normfs_wire_span instance_id_bytes;
 	struct normfs_wire_span instance_id;
 	struct normfs_wire_span mesh_peer_id;
+	int mesh_status;
 	int present;
 };
 

@@ -3,11 +3,11 @@
 
 /* proto/connections.rs mirrors these sizes. */
 typedef char normfs_connection_sizes_ok[
-    sizeof(normfs_connections_Event) == 96 &&
+    sizeof(normfs_connections_Event) == 120 &&
     sizeof(normfs_connections_Path) == 104 &&
     sizeof(normfs_connections_CloseReason) == 4 &&
     sizeof(normfs_connections_Measurement) == 32 &&
-    sizeof(struct normfs_connection) == 200 &&
+    sizeof(struct normfs_connection) == 216 &&
     sizeof(normfs_connections_Probe) == 4 &&
     sizeof(normfs_connections_Kind) == 4 &&
     sizeof(normfs_connections_Service) == 4 &&
@@ -51,6 +51,7 @@ normfs_connection_encode(const normfs_connections_Event *m, uint8_t *buf, size_t
     ensures normfs_wire_status(\result);
     ensures \result == NORMFS_WIRE_OK ==>
       normfs_wire_span_in(out->connection_id, len) &&
+      normfs_wire_span_in(out->startup_id, len) &&
       normfs_wire_span_in(out->remote, len) &&
       normfs_wire_span_in(out->local, len) &&
       normfs_wire_span_in(out->peer_id, len) &&
@@ -82,6 +83,9 @@ normfs_connection_decode(const uint8_t *buf, size_t len, struct normfs_connectio
 	ev.virtual_port = normfs_connections_Event_reader_get_virtual_port(&r);
 	ev.close_reason = normfs_connections_Event_reader_get_close_reason(&r);
 	ev.peer_code = normfs_connections_Event_reader_get_peer_code(&r);
+	ev.active_count = normfs_connections_Event_reader_get_active_count(&r);
+	if (r._has.startup_id)
+		ev.startup_id = normfs_wire_span_of(buf, len, r.startup_id);
 	if (r._has.connection_id)
 		ev.connection_id = normfs_wire_span_of(buf, len, r.connection_id);
 	if (r._has.path) {

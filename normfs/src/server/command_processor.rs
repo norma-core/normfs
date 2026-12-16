@@ -523,6 +523,7 @@ impl CommandProcessor {
             instance_id_bytes: &instance_id_bytes,
             instance_id: self.normfs.get_instance_id(),
             mesh_peer_id: self.mesh_peer_id.as_bytes(),
+            mesh_status: self.normfs.mesh_status(self.mesh_peer_id),
         };
 
         let _ = sender.send_response(response).await;
@@ -707,10 +708,9 @@ impl CommandProcessor {
         let normfs = self.normfs.clone();
         let queue_id_clone = queue_id.clone();
         let read_handle = tokio::spawn(async move {
-            // The public read path also handles server snapshots and the
-            // current offload provider for a live queue.
             let read = normfs
-                .read(&queue_id_clone, position, limit, step, tx)
+                .reader_fsm
+                .read(queue_id_clone, position, limit, step, tx)
                 .await;
             if matches!(read, Ok(true)) {
                 following.mark();

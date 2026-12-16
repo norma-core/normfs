@@ -51,7 +51,7 @@ pub use crate::config::{
     QueueSettings,
 };
 
-pub use connections::{CONNECTIONS_QUEUE, LIVE_CONNECTIONS_QUEUE};
+pub use connections::CONNECTIONS_QUEUE;
 pub use system::SYSTEM_QUEUE;
 pub use uintn::{Error as UintNError, UintN, UintNType};
 
@@ -107,6 +107,7 @@ pub struct NormFS {
     memory_pointer_task: JoinHandle<()>,
     crypto_ctx: Arc<CryptoContext>,
     mesh_peer_id: ncmesh::NodeId,
+    mesh_listeners: std::sync::Mutex<HashMap<ncmesh::NodeId, usize>>,
     settings: NormFsSettings,
     queue_settings: Arc<RwLock<QueueSettings>>,
     persistence_gate: tokio::sync::RwLock<()>,
@@ -213,8 +214,7 @@ pub enum Error {
     /// The queue is closed ([`NormFS::close_queue`]): writes are refused
     /// until it is started for write again. The data stays readable.
     QueueClosed,
-    /// Clients may read [`SYSTEM_QUEUE`], [`CONNECTIONS_QUEUE`] and
-    /// [`LIVE_CONNECTIONS_QUEUE`]. Only NormFS may write or close them.
+    /// Only NormFS may write or close [`SYSTEM_QUEUE`] and [`CONNECTIONS_QUEUE`].
     ReservedQueue,
     /// The queue's name fails [`QueueId::name_ok`]: its directory would leave the
     /// data directory or land on a path NormFS keeps for itself.
@@ -785,10 +785,7 @@ impl NormFS {
                 .with_override(system.queue().as_str(), config);
         }
 
-        let connection_log = connections::Log::new(
-            queue_resolver.resolve(CONNECTIONS_QUEUE),
-            queue_resolver.resolve(LIVE_CONNECTIONS_QUEUE),
-        );
+        let connection_log = connections::Log::new(queue_resolver.resolve(CONNECTIONS_QUEUE));
         let config = connections::queue_config(
             settings.queue_settings.default_config,
             settings.cloud_settings.is_some() || settings.live_offload,
@@ -990,6 +987,7 @@ impl NormFS {
             lock_key,
             crypto_ctx,
             mesh_peer_id,
+            mesh_listeners: Default::default(),
             settings: settings.clone(),
             queue_settings,
             persistence_gate: Default::default(),
@@ -1234,6 +1232,15 @@ impl NormFS {
         self.mesh_peer_id
     }
 
+    /// A shared mux can serve this instance under an identity of its own.
+    pub fn mesh_status(&self, id: ncmesh::NodeId) -> proto::MeshStatus {
+        if self.mesh_listeners.lock().unwrap().contains_key(&id) {
+            proto::MeshStatus::Enabled
+        } else {
+            proto::MeshStatus::Disabled
+        }
+    }
+
     pub fn get_instance_signing_key(&self) -> normfs_crypto::PublicSigningKey {
         self.crypto_ctx.public_signing_key()
     }
@@ -1297,9 +1304,6 @@ impl NormFS {
     }
 
     pub async fn ensure_queue_exists_for_read(&self, queue: &QueueId) -> Result<(), Error> {
-        if queue == &self.connection_log.live {
-            return Ok(());
-        }
         let _persistence = self.lock_queue_persistence(queue).await;
         refuse_bad_name(queue)?;
         let queue_lock = self.queue_init_lock(queue);
@@ -1322,9 +1326,6 @@ impl NormFS {
     }
 
     pub async fn ensure_queue_exists_for_write(&self, queue: &QueueId) -> Result<(), Error> {
-        if queue == &self.connection_log.live {
-            return Err(Error::ReservedQueue);
-        }
         refuse_bad_name(queue)?;
         let _write = self.writes.enter()?;
         let _persistence = self.lock_queue_persistence(queue).await;
@@ -1390,10 +1391,7 @@ impl NormFS {
     }
 
     fn refuse_reserved(&self, queue: &QueueId) -> Result<(), Error> {
-        if queue == &self.system_queue
-            || queue == &self.connection_log.queue
-            || queue == &self.connection_log.live
-        {
+        if queue == &self.system_queue || queue == &self.connection_log.queue {
             return Err(Error::ReservedQueue);
         }
         Ok(())
@@ -2610,14 +2608,6 @@ impl NormFS {
     }
 
     pub fn get_last_id(&self, queue: &QueueId) -> Result<UintN, Error> {
-        if queue == &self.connection_log.live {
-            return self
-                .connections()
-                .len()
-                .checked_sub(1)
-                .map(|id| UintN::from(id as u64))
-                .ok_or(Error::QueueEmpty);
-        }
         match self.mem.get_last_id(queue) {
             Some(Some(id)) => Ok(id),
             Some(None) => Err(Error::QueueEmpty),
@@ -2652,9 +2642,6 @@ impl NormFS {
             "Reading entries - Queue: '{}', Position: {:?}, Limit: {}, Step: {}",
             queue.short(), position, limit, step);
 
-        if queue == &self.connection_log.live {
-            return self.read_connections(position, limit, step, sender).await;
-        }
         if let Some(live) = &self.live_offload {
             self.reader_fsm
                 .with_cloud(live.current_for(queue))

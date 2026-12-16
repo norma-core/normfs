@@ -228,16 +228,24 @@ func main() {
 ## Protocol
 
 TCP and Mesh carry the same [NormFS protocol](../normfs/proto/normfs.proto).
-For a finite snapshot of current connections, call
-`client.ReadFromOffset("normfs/connections/live", uintn.FromU64(0), 0, 1, 8)`.
-Read `normfs/connections` for the event history. Both return
-[connection records](../normfs/proto/normfs_connections.proto) in each
+Setup returns `GetMeshPeerId()` even when the listener is disabled.
+Advertise a 48-byte ID only when `GetMeshStatus()` returns
+`normfs.MeshStatus_MS_ENABLED`.
+
+Read `normfs/connections` for [connection records](../normfs/proto/normfs_connections.proto) in each
 entry's data. Import `github.com/norma-core/normfs/normfs_go/pb/connections`
 and call `event.Unmarshal(entry.Data)` on a fresh `connections.EventReader`
 per entry. Fields borrow the entry buffer. Use `event.GetConnectionId()`
 to match an open with its close and `event.GetPath().GetPeerId()` for the
 authenticated Mesh endpoint. Anyone with queue read access can see these
 IDs and addresses.
+
+For just the count, call
+`client.ReadFromTail("normfs/connections", uintn.FromU64(0), 1, 1, 1)`
+and use `event.GetActiveCount()`. To [follow the live list](../README.md#connection-history),
+decode the same event's `GetStartupId()` with `uintn.FromLEBytes`, then
+call `client.ReadFromOffset("normfs/connections", start, 0, 1, 8)`.
+Clear live and recently closed connections on each `CK_STARTED`.
 
 ## Building
 

@@ -4,15 +4,17 @@ package normfs.connections;
 
 // One record per change in <instance>/normfs/connections. A connection_id
 // joins the open, any changes and the close. A reconnect gets a fresh ID.
-// A crash can leave an unmatched open. Use the server's live snapshot to
-// list current connections instead of inferring them from old records.
+// Read the tail for active_count and startup_id. Subscribe at that
+// absolute ID to replay this run. Clear all state on CK_STARTED. Remove
+// closed IDs on CK_DISCONNECTED and upsert the other connection events.
 enum Kind {
     CK_UNSPECIFIED  = 0;
     CK_CONNECTED    = 1;
     CK_DISCONNECTED = 2;
     CK_PATH_CHANGED = 3;
     CK_UPGRADED     = 4;
-    CK_LIVE         = 5; // finite snapshot from normfs/connections/live only
+    CK_STATUS       = 5; // report a changed measurement on the same path
+    CK_STARTED      = 6; // new server run, clear all connection state before replaying later events
 }
 
 // A Mesh session can carry several simultaneous streams. A Viewer stream
@@ -81,10 +83,12 @@ message Path {
 
 // Each record stands alone, including the final path on disconnect. No
 // credentials, circuit tokens, URLs or application payloads are included.
+// CK_STARTED points to its own queue entry and has no connection_id.
+// All other events identify one session, stream or socket.
 message Event {
     Kind        kind           = 1;
     bytes       connection_id  = 2; // 16 bytes, unique within this instance
-    uint64      local_stamp_ns = 3; // Unix time of this change, opening time on CK_LIVE
+    uint64      local_stamp_ns = 3; // Unix time of this event in nanoseconds
     uint64      duration_ns    = 4; // elapsed monotonic time since connection
     Service     service        = 5;
     uint64      stream_id      = 6; // Mesh streams only
@@ -93,4 +97,6 @@ message Event {
     Measurement measurement    = 9;
     CloseReason close_reason   = 10; // only on CK_DISCONNECTED
     uint32      peer_code      = 11; // byte supplied by a Mesh peer for CR_PEER_CLOSED, including zero
+    uint32      active_count   = 12; // open sessions, streams and sockets after this event
+    bytes       startup_id     = 13; // CK_STARTED queue ID, little-endian bytes as in normfs.Id.raw
 }

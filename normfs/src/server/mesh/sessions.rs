@@ -77,7 +77,7 @@ impl Sessions {
         // A close may still be in the peer event queue. Allow a tick for
         // its authenticated reason before reporting an unexplained loss.
         self.active.retain(|_, session| session.misses < 2);
-        Ok(())
+        self.fs.report_measurements(normfs_time::Stamp::now())
     }
 }
 

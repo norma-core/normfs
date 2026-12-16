@@ -107,6 +107,20 @@ macro_rules! wire_enum {
     };
 }
 
+/// Whether the server is listening on the reported Mesh identity at setup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum MeshStatus {
+    Unspecified = 0,
+    Disabled = 1,
+    Enabled = 2,
+}
+wire_enum!(MeshStatus {
+    Unspecified,
+    Disabled,
+    Enabled
+});
+
 pub mod connections;
 pub(crate) mod event;
 #[cfg(test)]
