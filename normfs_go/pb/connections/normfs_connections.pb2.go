@@ -751,69 +751,146 @@ func (s *Path) XXX_PbContentSize() int {
 }
 
 const (
-	wireEvent_Kind         gremlin.ProtoWireNumber = 1
-	wireEvent_ConnectionId gremlin.ProtoWireNumber = 2
-	wireEvent_LocalStampNs gremlin.ProtoWireNumber = 3
-	wireEvent_DurationNs   gremlin.ProtoWireNumber = 4
-	wireEvent_Service      gremlin.ProtoWireNumber = 5
-	wireEvent_StreamId     gremlin.ProtoWireNumber = 6
-	wireEvent_VirtualPort  gremlin.ProtoWireNumber = 7
-	wireEvent_Path         gremlin.ProtoWireNumber = 8
-	wireEvent_Measurement  gremlin.ProtoWireNumber = 9
-	wireEvent_CloseReason  gremlin.ProtoWireNumber = 10
-	wireEvent_PeerCode     gremlin.ProtoWireNumber = 11
-	wireEvent_ActiveCount  gremlin.ProtoWireNumber = 12
-	wireEvent_StartupId    gremlin.ProtoWireNumber = 13
+	wireEvent_MonotonicStampNs gremlin.ProtoWireNumber = 1
+	wireEvent_LocalStampNs     gremlin.ProtoWireNumber = 2
+	wireEvent_AppStartId       gremlin.ProtoWireNumber = 3
+	wireEvent_Kind             gremlin.ProtoWireNumber = 10
+	wireEvent_ConnectionId     gremlin.ProtoWireNumber = 11
+	wireEvent_DurationNs       gremlin.ProtoWireNumber = 12
+	wireEvent_Service          gremlin.ProtoWireNumber = 13
+	wireEvent_StreamId         gremlin.ProtoWireNumber = 14
+	wireEvent_VirtualPort      gremlin.ProtoWireNumber = 15
+	wireEvent_Path             gremlin.ProtoWireNumber = 16
+	wireEvent_Measurement      gremlin.ProtoWireNumber = 17
+	wireEvent_CloseReason      gremlin.ProtoWireNumber = 18
+	wireEvent_PeerCode         gremlin.ProtoWireNumber = 19
+	wireEvent_ActiveCount      gremlin.ProtoWireNumber = 20
+	wireEvent_StartupOffset    gremlin.ProtoWireNumber = 21
 )
 
 type EventReader struct {
 	buf *gremlin.Reader
 
-	dataKind         Kind
-	dataConnectionId []byte
-	dataLocalStampNs uint64
-	dataDurationNs   uint64
-	dataService      Service
-	dataStreamId     uint64
-	dataVirtualPort  uint32
-	dataPath         *PathReader
-	dataMeasurement  *MeasurementReader
-	dataCloseReason  CloseReason
-	dataPeerCode     uint32
-	dataActiveCount  uint32
-	dataStartupId    []byte
+	dataMonotonicStampNs uint64
+	dataLocalStampNs     uint64
+	dataAppStartId       uint64
+	dataKind             Kind
+	dataConnectionId     []byte
+	dataDurationNs       uint64
+	dataService          Service
+	dataStreamId         uint64
+	dataVirtualPort      uint32
+	dataPath             *PathReader
+	dataMeasurement      *MeasurementReader
+	dataCloseReason      CloseReason
+	dataPeerCode         uint32
+	dataActiveCount      uint32
+	dataStartupOffset    []byte
 
-	offsetKind         int
-	offsetConnectionId int
-	offsetLocalStampNs int
-	offsetDurationNs   int
-	offsetService      int
-	offsetStreamId     int
-	offsetVirtualPort  int
-	offsetPath         int
-	offsetMeasurement  int
-	offsetCloseReason  int
-	offsetPeerCode     int
-	offsetActiveCount  int
-	offsetStartupId    int
+	offsetMonotonicStampNs int
+	offsetLocalStampNs     int
+	offsetAppStartId       int
+	offsetKind             int
+	offsetConnectionId     int
+	offsetDurationNs       int
+	offsetService          int
+	offsetStreamId         int
+	offsetVirtualPort      int
+	offsetPath             int
+	offsetMeasurement      int
+	offsetCloseReason      int
+	offsetPeerCode         int
+	offsetActiveCount      int
+	offsetStartupOffset    int
 
-	parsedKind         bool
-	parsedConnectionId bool
-	parsedLocalStampNs bool
-	parsedDurationNs   bool
-	parsedService      bool
-	parsedStreamId     bool
-	parsedVirtualPort  bool
-	parsedPath         bool
-	parsedMeasurement  bool
-	parsedCloseReason  bool
-	parsedPeerCode     bool
-	parsedActiveCount  bool
-	parsedStartupId    bool
+	parsedMonotonicStampNs bool
+	parsedLocalStampNs     bool
+	parsedAppStartId       bool
+	parsedKind             bool
+	parsedConnectionId     bool
+	parsedDurationNs       bool
+	parsedService          bool
+	parsedStreamId         bool
+	parsedVirtualPort      bool
+	parsedPath             bool
+	parsedMeasurement      bool
+	parsedCloseReason      bool
+	parsedPeerCode         bool
+	parsedActiveCount      bool
+	parsedStartupOffset    bool
 }
 
 func NewEventReader() *EventReader {
 	return &EventReader{}
+}
+
+func (m *EventReader) GetMonotonicStampNs() uint64 {
+	if m == nil {
+		return 0
+	}
+	return m.readMonotonicStampNs()
+}
+
+func (m *EventReader) readMonotonicStampNs() uint64 {
+	if m.parsedMonotonicStampNs {
+		return m.dataMonotonicStampNs
+	}
+	wOffset := m.offsetMonotonicStampNs
+
+	var entry uint64
+	if wOffset > 0 {
+		entry = m.buf.ReadUint64(wOffset)
+	}
+
+	m.dataMonotonicStampNs = entry
+	m.parsedMonotonicStampNs = true
+	return entry
+}
+
+func (m *EventReader) GetLocalStampNs() uint64 {
+	if m == nil {
+		return 0
+	}
+	return m.readLocalStampNs()
+}
+
+func (m *EventReader) readLocalStampNs() uint64 {
+	if m.parsedLocalStampNs {
+		return m.dataLocalStampNs
+	}
+	wOffset := m.offsetLocalStampNs
+
+	var entry uint64
+	if wOffset > 0 {
+		entry = m.buf.ReadUint64(wOffset)
+	}
+
+	m.dataLocalStampNs = entry
+	m.parsedLocalStampNs = true
+	return entry
+}
+
+func (m *EventReader) GetAppStartId() uint64 {
+	if m == nil {
+		return 0
+	}
+	return m.readAppStartId()
+}
+
+func (m *EventReader) readAppStartId() uint64 {
+	if m.parsedAppStartId {
+		return m.dataAppStartId
+	}
+	wOffset := m.offsetAppStartId
+
+	var entry uint64
+	if wOffset > 0 {
+		entry = m.buf.ReadUint64(wOffset)
+	}
+
+	m.dataAppStartId = entry
+	m.parsedAppStartId = true
+	return entry
 }
 
 func (m *EventReader) GetKind() Kind {
@@ -860,29 +937,6 @@ func (m *EventReader) readConnectionId() []byte {
 
 	m.dataConnectionId = entry
 	m.parsedConnectionId = true
-	return entry
-}
-
-func (m *EventReader) GetLocalStampNs() uint64 {
-	if m == nil {
-		return 0
-	}
-	return m.readLocalStampNs()
-}
-
-func (m *EventReader) readLocalStampNs() uint64 {
-	if m.parsedLocalStampNs {
-		return m.dataLocalStampNs
-	}
-	wOffset := m.offsetLocalStampNs
-
-	var entry uint64
-	if wOffset > 0 {
-		entry = m.buf.ReadUint64(wOffset)
-	}
-
-	m.dataLocalStampNs = entry
-	m.parsedLocalStampNs = true
 	return entry
 }
 
@@ -1103,26 +1157,26 @@ func (m *EventReader) readActiveCount() uint32 {
 	return entry
 }
 
-func (m *EventReader) GetStartupId() []byte {
+func (m *EventReader) GetStartupOffset() []byte {
 	if m == nil {
 		return nil
 	}
-	return m.readStartupId()
+	return m.readStartupOffset()
 }
 
-func (m *EventReader) readStartupId() []byte {
-	if m.parsedStartupId {
-		return m.dataStartupId
+func (m *EventReader) readStartupOffset() []byte {
+	if m.parsedStartupOffset {
+		return m.dataStartupOffset
 	}
-	wOffset := m.offsetStartupId
+	wOffset := m.offsetStartupOffset
 
 	var entry []byte
 	if wOffset > 0 {
 		entry = m.buf.ReadBytes(wOffset)
 	}
 
-	m.dataStartupId = entry
-	m.parsedStartupId = true
+	m.dataStartupOffset = entry
+	m.parsedStartupOffset = true
 	return entry
 }
 
@@ -1137,12 +1191,16 @@ func (m *EventReader) Unmarshal(data []byte) error {
 
 		offset += tagSize
 		switch tag {
+		case wireEvent_MonotonicStampNs:
+			m.offsetMonotonicStampNs = offset
+		case wireEvent_LocalStampNs:
+			m.offsetLocalStampNs = offset
+		case wireEvent_AppStartId:
+			m.offsetAppStartId = offset
 		case wireEvent_Kind:
 			m.offsetKind = offset
 		case wireEvent_ConnectionId:
 			m.offsetConnectionId = offset
-		case wireEvent_LocalStampNs:
-			m.offsetLocalStampNs = offset
 		case wireEvent_DurationNs:
 			m.offsetDurationNs = offset
 		case wireEvent_Service:
@@ -1161,8 +1219,8 @@ func (m *EventReader) Unmarshal(data []byte) error {
 			m.offsetPeerCode = offset
 		case wireEvent_ActiveCount:
 			m.offsetActiveCount = offset
-		case wireEvent_StartupId:
-			m.offsetStartupId = offset
+		case wireEvent_StartupOffset:
+			m.offsetStartupOffset = offset
 		}
 
 		offset, err = m.buf.SkipData(offset, wire)
@@ -1178,9 +1236,11 @@ func (m *EventReader) ToStruct() *Event {
 		return nil
 	}
 	res := &Event{}
+	res.MonotonicStampNs = m.GetMonotonicStampNs()
+	res.LocalStampNs = m.GetLocalStampNs()
+	res.AppStartId = m.GetAppStartId()
 	res.Kind = m.GetKind()
 	res.ConnectionId = m.GetConnectionId()
-	res.LocalStampNs = m.GetLocalStampNs()
 	res.DurationNs = m.GetDurationNs()
 	res.Service = m.GetService()
 	res.StreamId = m.GetStreamId()
@@ -1206,7 +1266,7 @@ func (m *EventReader) ToStruct() *Event {
 	res.CloseReason = m.GetCloseReason()
 	res.PeerCode = m.GetPeerCode()
 	res.ActiveCount = m.GetActiveCount()
-	res.StartupId = m.GetStartupId()
+	res.StartupOffset = m.GetStartupOffset()
 
 	return res
 }
@@ -1219,19 +1279,21 @@ func (s *EventReader) SourceBytes() []byte {
 }
 
 type Event struct {
-	Kind         Kind         `json:"kind,omitempty"`
-	ConnectionId []byte       `json:"connection_id,omitempty"`
-	LocalStampNs uint64       `json:"local_stamp_ns,omitempty"`
-	DurationNs   uint64       `json:"duration_ns,omitempty"`
-	Service      Service      `json:"service,omitempty"`
-	StreamId     uint64       `json:"stream_id,omitempty"`
-	VirtualPort  uint32       `json:"virtual_port,omitempty"`
-	Path         *Path        `json:"path,omitempty"`
-	Measurement  *Measurement `json:"measurement,omitempty"`
-	CloseReason  CloseReason  `json:"close_reason,omitempty"`
-	PeerCode     uint32       `json:"peer_code,omitempty"`
-	ActiveCount  uint32       `json:"active_count,omitempty"`
-	StartupId    []byte       `json:"startup_id,omitempty"`
+	MonotonicStampNs uint64       `json:"monotonic_stamp_ns,omitempty"`
+	LocalStampNs     uint64       `json:"local_stamp_ns,omitempty"`
+	AppStartId       uint64       `json:"app_start_id,omitempty"`
+	Kind             Kind         `json:"kind,omitempty"`
+	ConnectionId     []byte       `json:"connection_id,omitempty"`
+	DurationNs       uint64       `json:"duration_ns,omitempty"`
+	Service          Service      `json:"service,omitempty"`
+	StreamId         uint64       `json:"stream_id,omitempty"`
+	VirtualPort      uint32       `json:"virtual_port,omitempty"`
+	Path             *Path        `json:"path,omitempty"`
+	Measurement      *Measurement `json:"measurement,omitempty"`
+	CloseReason      CloseReason  `json:"close_reason,omitempty"`
+	PeerCode         uint32       `json:"peer_code,omitempty"`
+	ActiveCount      uint32       `json:"active_count,omitempty"`
+	StartupOffset    []byte       `json:"startup_offset,omitempty"`
 }
 
 func (s *Event) Marshal() []byte {
@@ -1252,14 +1314,20 @@ func (s *Event) MarshalTo(res *gremlin.Writer) {
 		return
 	}
 
+	if s.MonotonicStampNs != 0 {
+		res.AppendUint64(wireEvent_MonotonicStampNs, s.MonotonicStampNs)
+	}
+	if s.LocalStampNs != 0 {
+		res.AppendUint64(wireEvent_LocalStampNs, s.LocalStampNs)
+	}
+	if s.AppStartId != 0 {
+		res.AppendUint64(wireEvent_AppStartId, s.AppStartId)
+	}
 	if s.Kind != 0 {
 		res.AppendInt32(wireEvent_Kind, int32(s.Kind))
 	}
 	if len(s.ConnectionId) != 0 {
 		res.AppendBytes(wireEvent_ConnectionId, s.ConnectionId)
-	}
-	if s.LocalStampNs != 0 {
-		res.AppendUint64(wireEvent_LocalStampNs, s.LocalStampNs)
 	}
 	if s.DurationNs != 0 {
 		res.AppendUint64(wireEvent_DurationNs, s.DurationNs)
@@ -1292,8 +1360,8 @@ func (s *Event) MarshalTo(res *gremlin.Writer) {
 	if s.ActiveCount != 0 {
 		res.AppendUint32(wireEvent_ActiveCount, s.ActiveCount)
 	}
-	if len(s.StartupId) != 0 {
-		res.AppendBytes(wireEvent_StartupId, s.StartupId)
+	if len(s.StartupOffset) != 0 {
+		res.AppendBytes(wireEvent_StartupOffset, s.StartupOffset)
 	}
 }
 
@@ -1302,9 +1370,11 @@ func (s *Event) Copy() *Event {
 		return nil
 	}
 	res := &Event{}
+	res.MonotonicStampNs = s.MonotonicStampNs
+	res.LocalStampNs = s.LocalStampNs
+	res.AppStartId = s.AppStartId
 	res.Kind = s.Kind
 	res.ConnectionId = s.ConnectionId
-	res.LocalStampNs = s.LocalStampNs
 	res.DurationNs = s.DurationNs
 	res.Service = s.Service
 	res.StreamId = s.StreamId
@@ -1318,7 +1388,7 @@ func (s *Event) Copy() *Event {
 	res.CloseReason = s.CloseReason
 	res.PeerCode = s.PeerCode
 	res.ActiveCount = s.ActiveCount
-	res.StartupId = s.StartupId
+	res.StartupOffset = s.StartupOffset
 
 	return res
 }
@@ -1328,6 +1398,24 @@ func (s *Event) XXX_PbContentSize() int {
 		return 0
 	}
 	var size = 0
+
+	if s.MonotonicStampNs != 0 {
+		var entrySize = 0
+		entrySize = gremlin.SizeTag(wireEvent_MonotonicStampNs) + gremlin.SizeUint64(s.MonotonicStampNs)
+		size += entrySize
+	}
+
+	if s.LocalStampNs != 0 {
+		var entrySize = 0
+		entrySize = gremlin.SizeTag(wireEvent_LocalStampNs) + gremlin.SizeUint64(s.LocalStampNs)
+		size += entrySize
+	}
+
+	if s.AppStartId != 0 {
+		var entrySize = 0
+		entrySize = gremlin.SizeTag(wireEvent_AppStartId) + gremlin.SizeUint64(s.AppStartId)
+		size += entrySize
+	}
 
 	if s.Kind != 0 {
 		var entrySize = 0
@@ -1339,12 +1427,6 @@ func (s *Event) XXX_PbContentSize() int {
 		var entrySize = 0
 		entrySize = gremlin.SizeBytes(s.ConnectionId)
 		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireEvent_ConnectionId)
-		size += entrySize
-	}
-
-	if s.LocalStampNs != 0 {
-		var entrySize = 0
-		entrySize = gremlin.SizeTag(wireEvent_LocalStampNs) + gremlin.SizeUint64(s.LocalStampNs)
 		size += entrySize
 	}
 
@@ -1406,10 +1488,10 @@ func (s *Event) XXX_PbContentSize() int {
 		size += entrySize
 	}
 
-	if len(s.StartupId) != 0 {
+	if len(s.StartupOffset) != 0 {
 		var entrySize = 0
-		entrySize = gremlin.SizeBytes(s.StartupId)
-		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireEvent_StartupId)
+		entrySize = gremlin.SizeBytes(s.StartupOffset)
+		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireEvent_StartupOffset)
 		size += entrySize
 	}
 

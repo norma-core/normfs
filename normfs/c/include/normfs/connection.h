@@ -17,9 +17,11 @@ int normfs_connection_encode(const normfs_connections_Event *m, uint8_t *buf, si
 
 /* A reader keeps offsets into the original record. */
 struct normfs_connection {
+	uint64_t monotonic_stamp_ns;
+	uint64_t local_stamp_ns;
+	uint64_t app_start_id;
 	int64_t kind;
 	struct normfs_wire_span connection_id;
-	uint64_t local_stamp_ns;
 	uint64_t duration_ns;
 	int64_t service;
 	int64_t transport;
@@ -37,7 +39,7 @@ struct normfs_connection {
 	int64_t close_reason;
 	uint32_t peer_code;
 	uint32_t active_count;
-	struct normfs_wire_span startup_id;
+	struct normfs_wire_span startup_offset;
 };
 
 int normfs_connection_decode(const uint8_t *buf, size_t len, struct normfs_connection *out);

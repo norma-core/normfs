@@ -240,10 +240,15 @@ to match an open with its close and `event.GetPath().GetPeerId()` for the
 authenticated Mesh endpoint. Anyone with queue read access can see these
 IDs and addresses.
 
+Use `event.GetAppStartId()` to match the server process across queues.
+`event.GetMonotonicStampNs()` orders observations within a run and
+`event.GetLocalStampNs()` gives Unix nanoseconds. Compare `GetStartupOffset()`
+within the connection log when processes can restart in the same second.
+
 For just the count, call
 `client.ReadFromTail("normfs/connections", uintn.FromU64(0), 1, 1, 1)`
 and use `event.GetActiveCount()`. To [follow the live list](../README.md#connection-history),
-decode the same event's `GetStartupId()` with `uintn.FromLEBytes`, then
+decode the same event's `GetStartupOffset()` with `uintn.FromLEBytes`, then
 call `client.ReadFromOffset("normfs/connections", start, 0, 1, 8)`.
 Clear live and recently closed connections on each `CK_STARTED`.
 

@@ -161,6 +161,9 @@ async fn websocket_can_read_the_counter_then_follow_tcp_opens_and_closes() {
         let event = Event::decode(entry.data()).unwrap();
         assert_eq!(event.kind(), kind);
         assert_eq!(event.active_count(), count);
+        assert_eq!(event.app_start_id(), normfs_time::app_start_id());
+        assert!(event.monotonic_stamp_ns() > 0);
+        assert!(event.local_stamp_ns() > 0);
         event
     }
 
@@ -182,15 +185,20 @@ async fn websocket_can_read_the_counter_then_follow_tcp_opens_and_closes() {
         assert_eq!(tail.remote(), ws.local_addr().unwrap().to_string());
         assert_eq!(read_response(&mut ws).await.read().unwrap().result(), RrEnd);
 
-        ws.write_all(&request(2, OffsetType::OtAbsolute, tail.startup_id(), 0))
-            .await
-            .unwrap();
+        ws.write_all(&request(
+            2,
+            OffsetType::OtAbsolute,
+            tail.startup_offset(),
+            0,
+        ))
+        .await
+        .unwrap();
         assert_eq!(
             read_response(&mut ws).await.read().unwrap().result(),
             RrStart
         );
         let startup = event(&mut ws, Kind::Started, 0).await;
-        assert_eq!(startup.startup_id(), tail.startup_id());
+        assert_eq!(startup.startup_offset(), tail.startup_offset());
         let observer = event(&mut ws, Kind::Connected, 1).await;
         assert_eq!(observer.connection_id(), tail.connection_id());
 
@@ -205,7 +213,7 @@ async fn websocket_can_read_the_counter_then_follow_tcp_opens_and_closes() {
         assert_eq!(opened.remote(), tcp.local_addr().unwrap().to_string());
         drop(tcp);
         let closed = event(&mut ws, Kind::Disconnected, 1).await;
-        assert_eq!(closed.startup_id(), tail.startup_id());
+        assert_eq!(closed.startup_offset(), tail.startup_offset());
         assert_eq!(closed.connection_id(), opened.connection_id());
         assert_eq!(closed.close_reason(), CloseReason::EndOfStream);
         worker.abort();

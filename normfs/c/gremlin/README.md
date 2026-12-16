@@ -37,7 +37,10 @@ cmake --build "$tmp/build" --target gremlinc-gen
 The `verify-connection` and `verify-connection-size` targets check the
 connection reader, writer, encoded length and C entry points used by Rust. The schema keeps the path
 and the optional probe measurement in this file so that the generated
-encoder has contracts for both.
+encoder has contracts for both. The first three fields of `Event`
+match `normfs.Stamp` in name, type and number. Declaring them directly
+preserves the write-side contracts and lets a Station timestamp reader
+decode a record without knowing the connection fields.
 
 Two of the proofs over these headers run on a workstation, not in CI:
 `verify-request-encode` and `verify-response-decode`.

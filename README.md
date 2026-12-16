@@ -108,12 +108,19 @@ relays can misreport them. A peer close code is an application-defined
 byte, including zero. A missing reason means the server did not observe
 one. The server never copies request bodies or close text into the log.
 
+Every event, including `CK_STARTED`, carries the same three fields as
+Station records. Compare `app_start_id` across queues on this Station.
+Use `monotonic_stamp_ns` to compare times during that run and `local_stamp_ns`
+for wall time. `duration_ns` measures connection age on the monotonic clock.
+The process start ID has one-second resolution. Within this queue, compare
+`startup_offset` to distinguish even two starts in the same second.
+
 For a counter, read only the newest entry with `OT_SHIFT_FROM_TAIL`,
 offset zero, limit one and step one. Each event's `active_count` includes
 all open sockets, Mesh sessions and streams after that event. An HTTP
 upgrade keeps the same connection ID and count.
 
-For the full list, copy that event's `startup_id` into `Offset.id.raw`.
+For the full list, copy that event's `startup_offset` into `Offset.id.raw`.
 Read with `OT_ABSOLUTE`, limit zero and step one to replay the current run
 and keep receiving changes. Each startup entry points to itself. Clear
 the list and recent disconnects on `CK_STARTED`. Remove an ID on
@@ -542,8 +549,13 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.4** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.5** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.5 puts Station's timestamp fields at 1–3 in every connection
+event and names the replay pointer `startup_offset`. The connection record
+layout changed. Use matching readers and start replay at the latest
+`CK_STARTED` written by 0.7.5.
 
 Version 0.7.4 records TCP, WebSocket and Mesh [connection history](#connection-history)
 in one queue. Setup reports listener availability in `mesh_status`.

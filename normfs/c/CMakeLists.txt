@@ -534,9 +534,11 @@ if(FRAMAC)
         normfs_connections_Path_reader_get_tcp_mask
         normfs_connections_Event_cached_size
         normfs_connections_Event_tsize_nonneg
+        normfs_connections_Event_encode_monotonic_stamp_ns_at
+        normfs_connections_Event_encode_local_stamp_ns_at
+        normfs_connections_Event_encode_app_start_id_at
         normfs_connections_Event_encode_kind_at
         normfs_connections_Event_encode_connection_id_at
-        normfs_connections_Event_encode_local_stamp_ns_at
         normfs_connections_Event_encode_duration_ns_at
         normfs_connections_Event_encode_service_at
         normfs_connections_Event_encode_stream_id_at
@@ -546,11 +548,13 @@ if(FRAMAC)
         normfs_connections_Event_encode_close_reason_at
         normfs_connections_Event_encode_peer_code_at
         normfs_connections_Event_encode_active_count_at
-        normfs_connections_Event_encode_startup_id_at
+        normfs_connections_Event_encode_startup_offset_at
         normfs_connections_Event_encode_at
         normfs_connections_Event_reader_init
-        normfs_connections_Event_reader_get_kind
+        normfs_connections_Event_reader_get_monotonic_stamp_ns
         normfs_connections_Event_reader_get_local_stamp_ns
+        normfs_connections_Event_reader_get_app_start_id
+        normfs_connections_Event_reader_get_kind
         normfs_connections_Event_reader_get_duration_ns
         normfs_connections_Event_reader_get_service
         normfs_connections_Event_reader_get_stream_id

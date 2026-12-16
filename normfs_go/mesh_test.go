@@ -17,6 +17,7 @@ import (
 
 	ncmesh "github.com/norma-core/ncmesh/src/shared/meshgo"
 	"github.com/norma-core/normfs/normfs_go/pb/connections"
+	pb "github.com/norma-core/normfs/normfs_go/pb/normfs"
 	"github.com/norma-core/normfs/normfs_go/uintn"
 )
 
@@ -102,7 +103,7 @@ func replayConnections(t *testing.T, c MeshClient, peer ncmesh.ID) map[string]*c
 	if err := latest.Unmarshal(tail.Data); err != nil {
 		t.Fatal(err)
 	}
-	start, err := uintn.FromLEBytes(latest.GetStartupId())
+	start, err := uintn.FromLEBytes(latest.GetStartupOffset())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +116,17 @@ func replayConnections(t *testing.T, c MeshClient, peer ncmesh.ID) map[string]*c
 		if err := event.Unmarshal(entry.Data); err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(event.GetStartupId(), latest.GetStartupId()) {
+		var stamp pb.StampReader
+		if err := stamp.Unmarshal(entry.Data); err != nil {
+			t.Fatal(err)
+		}
+		if stamp.GetAppStartId() == 0 || stamp.GetMonotonicStampNs() == 0 || stamp.GetLocalStampNs() == 0 ||
+			stamp.GetAppStartId() != event.GetAppStartId() ||
+			stamp.GetMonotonicStampNs() != event.GetMonotonicStampNs() ||
+			stamp.GetLocalStampNs() != event.GetLocalStampNs() {
+			t.Fatal("connection event has no matching Station stamp")
+		}
+		if event.GetAppStartId() != latest.GetAppStartId() || !bytes.Equal(event.GetStartupOffset(), latest.GetStartupOffset()) {
 			t.Fatal("event refers to a different startup")
 		}
 		if event.GetKind() == connections.Kind_CK_STARTED {

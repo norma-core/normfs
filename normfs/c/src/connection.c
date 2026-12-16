@@ -3,11 +3,11 @@
 
 /* proto/connections.rs mirrors these sizes. */
 typedef char normfs_connection_sizes_ok[
-    sizeof(normfs_connections_Event) == 120 &&
+    sizeof(normfs_connections_Event) == 136 &&
     sizeof(normfs_connections_Path) == 104 &&
     sizeof(normfs_connections_CloseReason) == 4 &&
     sizeof(normfs_connections_Measurement) == 32 &&
-    sizeof(struct normfs_connection) == 216 &&
+    sizeof(struct normfs_connection) == 232 &&
     sizeof(normfs_connections_Probe) == 4 &&
     sizeof(normfs_connections_Kind) == 4 &&
     sizeof(normfs_connections_Service) == 4 &&
@@ -51,7 +51,7 @@ normfs_connection_encode(const normfs_connections_Event *m, uint8_t *buf, size_t
     ensures normfs_wire_status(\result);
     ensures \result == NORMFS_WIRE_OK ==>
       normfs_wire_span_in(out->connection_id, len) &&
-      normfs_wire_span_in(out->startup_id, len) &&
+      normfs_wire_span_in(out->startup_offset, len) &&
       normfs_wire_span_in(out->remote, len) &&
       normfs_wire_span_in(out->local, len) &&
       normfs_wire_span_in(out->peer_id, len) &&
@@ -67,7 +67,7 @@ normfs_connection_decode(const uint8_t *buf, size_t len, struct normfs_connectio
 	if (err != GREMLIN_OK) return (int)err;
 	if (r._has.measurement) {
 		normfs_connections_Measurement_reader sample;
-		if (normfs_wire_repeats(buf, len, 74u)) return NORMFS_WIRE_ERR_REPEATED;
+		if (normfs_wire_repeats(buf, len, 138u)) return NORMFS_WIRE_ERR_REPEATED;
 		err = normfs_connections_Measurement_reader_init(&sample,
 		    r.measurement.data, r.measurement.len);
 		if (err != GREMLIN_OK) return (int)err;
@@ -75,8 +75,10 @@ normfs_connection_decode(const uint8_t *buf, size_t len, struct normfs_connectio
 		ev.rtt_ms = normfs_connections_Measurement_reader_get_rtt_ms(&sample);
 		ev.loss_bp = normfs_connections_Measurement_reader_get_loss_bp(&sample);
 	}
-	ev.kind = normfs_connections_Event_reader_get_kind(&r);
+	ev.monotonic_stamp_ns = normfs_connections_Event_reader_get_monotonic_stamp_ns(&r);
 	ev.local_stamp_ns = normfs_connections_Event_reader_get_local_stamp_ns(&r);
+	ev.app_start_id = normfs_connections_Event_reader_get_app_start_id(&r);
+	ev.kind = normfs_connections_Event_reader_get_kind(&r);
 	ev.duration_ns = normfs_connections_Event_reader_get_duration_ns(&r);
 	ev.service = normfs_connections_Event_reader_get_service(&r);
 	ev.stream_id = normfs_connections_Event_reader_get_stream_id(&r);
@@ -84,13 +86,13 @@ normfs_connection_decode(const uint8_t *buf, size_t len, struct normfs_connectio
 	ev.close_reason = normfs_connections_Event_reader_get_close_reason(&r);
 	ev.peer_code = normfs_connections_Event_reader_get_peer_code(&r);
 	ev.active_count = normfs_connections_Event_reader_get_active_count(&r);
-	if (r._has.startup_id)
-		ev.startup_id = normfs_wire_span_of(buf, len, r.startup_id);
+	if (r._has.startup_offset)
+		ev.startup_offset = normfs_wire_span_of(buf, len, r.startup_offset);
 	if (r._has.connection_id)
 		ev.connection_id = normfs_wire_span_of(buf, len, r.connection_id);
 	if (r._has.path) {
 		normfs_connections_Path_reader path;
-		if (normfs_wire_repeats(buf, len, 66u)) return NORMFS_WIRE_ERR_REPEATED;
+		if (normfs_wire_repeats(buf, len, 130u)) return NORMFS_WIRE_ERR_REPEATED;
 		err = normfs_connections_Path_reader_init(&path, r.path.data, r.path.len);
 		if (err != GREMLIN_OK) return (int)err;
 		ev.transport = normfs_connections_Path_reader_get_transport(&path);
