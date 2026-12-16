@@ -16,6 +16,8 @@ import (
 	"time"
 
 	ncmesh "github.com/norma-core/ncmesh/src/shared/meshgo"
+	"github.com/norma-core/normfs/normfs_go/pb/connections"
+	"github.com/norma-core/normfs/normfs_go/uintn"
 )
 
 func TestSetupPeer(t *testing.T) {
@@ -87,6 +89,118 @@ func TestMeshServer(t *testing.T) {
 	t.Run("relay", func(t *testing.T) { exerciseMesh(t, true) })
 }
 
+func replayConnections(t *testing.T, c MeshClient, peer ncmesh.ID) map[string]*connections.EventReader {
+	t.Helper()
+	local := c.MeshPeerID()
+	const queue = "normfs/connections"
+	last := c.ReadFromTail(queue, uintn.FromU64(0), 1, 1, 1)
+	tail, ok := <-last.Data
+	if _, extra := <-last.Data; extra || !ok || last.Err != nil {
+		t.Fatalf("expected one tail event: %v", last.Err)
+	}
+	var latest connections.EventReader
+	if err := latest.Unmarshal(tail.Data); err != nil {
+		t.Fatal(err)
+	}
+	start, err := uintn.FromLEBytes(latest.GetStartupId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := c.ReadFromOffset(queue, start, 32, 1, 4)
+	seenTail := false
+	started := false
+	current := make(map[string]*connections.EventReader)
+	for entry := range read.Data {
+		var event connections.EventReader
+		if err := event.Unmarshal(entry.Data); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(event.GetStartupId(), latest.GetStartupId()) {
+			t.Fatal("event refers to a different startup")
+		}
+		if event.GetKind() == connections.Kind_CK_STARTED {
+			if !entry.ID.ID.Equal(start) {
+				t.Fatal("startup did not point to itself")
+			}
+			if started || len(event.GetConnectionId()) != 0 || event.GetActiveCount() != 0 {
+				t.Fatal("invalid server startup")
+			}
+			started = true
+			continue
+		}
+		if !started || len(event.GetConnectionId()) != 16 {
+			t.Fatal("expected a startup followed by a connection record")
+		}
+		path := event.GetPath()
+		if path == nil || !bytes.Equal(path.GetPeerId(), peer[:]) || !bytes.Equal(path.GetLocalId(), local[:]) {
+			t.Fatal("unexpected authenticated endpoints")
+		}
+		id := string(event.GetConnectionId())
+		if event.GetKind() == connections.Kind_CK_DISCONNECTED {
+			delete(current, id)
+		} else {
+			current[id] = &event
+		}
+		if entry.ID.ID.Equal(tail.ID.ID) {
+			seenTail = true
+			if int(latest.GetActiveCount()) != len(current) {
+				t.Fatal("tail count disagrees with replay at the same queue offset")
+			}
+		}
+		if int(event.GetActiveCount()) != len(current) {
+			t.Fatalf("replayed %d connections, server reported %d", len(current), event.GetActiveCount())
+		}
+	}
+	if read.Err != nil {
+		t.Fatal(read.Err)
+	}
+	if !seenTail {
+		t.Fatal("replay did not reach tail")
+	}
+	return current
+}
+
+// The session can open before READY_ACK supplies the relay report. Match
+// the most recent event per ID, including any follow-up path change.
+func checkConnectionLog(t *testing.T, c MeshClient, peer ncmesh.ID, relay bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var streams, sessions, pending int
+		for _, event := range replayConnections(t, c, peer) {
+			switch event.GetService() {
+			case connections.Service_CS_NORMFS:
+				if event.GetVirtualPort() != uint32(ncmesh.PortNormFS) {
+					t.Fatal("wrong NormFS port")
+				}
+				streams++
+			case connections.Service_CS_MESH_SESSION:
+				sessions++
+			}
+			path := event.GetPath()
+			if relay {
+				if path.GetTransport() != connections.Transport_CT_RELAY_UDP || path.GetTcpMask() != 0 {
+					t.Fatalf("expected the embedded UDP relay, got %v", path.GetTransport())
+				}
+				if len(path.GetVia()) == 0 {
+					pending++
+				} else if len(path.GetVia()) != 8 {
+					t.Fatalf("expected one relay, got %d hop bytes", len(path.GetVia()))
+				}
+			} else if path.GetTransport() != connections.Transport_CT_DIRECT_UDP || len(path.GetVia()) != 0 {
+				t.Fatal("expected direct UDP without relay hops")
+			}
+		}
+		if streams == 1 && sessions == 1 && pending == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("replayed %d sessions and %d streams, %d missing reports", sessions, streams, pending)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func exerciseMesh(t *testing.T, relay bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -115,6 +229,7 @@ func exerciseMesh(t *testing.T, relay bool) {
 	if c.MeshPeerID() != id {
 		t.Fatal("unexpected Mesh peer")
 	}
+	checkConnectionLog(t, c, ep.ID(), relay)
 	const name = "mesh/loopback"
 	messages := [][]byte{[]byte("first"), bytes.Repeat([]byte{0x41, 0x42}, 16384)}
 	ids, err := c.EnqueuePack(name, messages)

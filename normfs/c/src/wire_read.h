@@ -82,7 +82,7 @@ normfs_wire_repeats(const uint8_t *p, size_t n, uint32_t tag)
     ensures normfs_wire_status(\result);
     ensures normfs_wire_span_in(*raw, len);
 */
-static int
+static inline int
 normfs_wire_id(const uint8_t *buf, size_t len, struct gremlin_bytes m,
     struct normfs_wire_span *raw)
 {

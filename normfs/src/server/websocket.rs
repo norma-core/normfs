@@ -3,8 +3,10 @@
 //! This module provides WebSocket support for NormFS, allowing clients to connect
 //! via WebSocket and send/receive NormFS protocol messages.
 
+use crate::connections::{CloseReason, Connection, Service};
 use log::{debug, error, warn};
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -15,7 +17,7 @@ use crate::{
     NormFS,
 };
 
-use fastwebsockets::{FragmentCollectorRead, Frame, OpCode};
+use fastwebsockets::{FragmentCollectorRead, Frame, OpCode, WebSocketError};
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
 
@@ -29,7 +31,7 @@ const RESPONSE_CHANNEL_BUFFER: usize = 10;
 /// Pong and close replies the reader owes the peer.
 const CONTROL_CHANNEL_BUFFER: usize = 4;
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+struct AbortOnDrop(tokio::task::JoinHandle<CloseReason>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -82,6 +84,32 @@ pub async fn handle_websocket(
     normfs: Arc<NormFS>,
     client_id: String,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    handle_websocket_from(ws, normfs, client_id, None, None).await
+}
+
+/// Supply addresses from the accepted socket. A free-form client label
+/// may contain arbitrary text and is never treated as an identity.
+pub async fn handle_websocket_from(
+    ws: fastwebsockets::WebSocket<TokioIo<Upgraded>>,
+    normfs: Arc<NormFS>,
+    client_id: String,
+    remote: Option<SocketAddr>,
+    local: Option<SocketAddr>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let connection = normfs
+        .track_socket(Service::WebSocket, remote, local)
+        .await?;
+    handle_tracked_websocket(ws, normfs, client_id, connection).await
+}
+
+/// Continue a hosted HTTP stream on its original connection ID.
+pub async fn handle_tracked_websocket(
+    ws: fastwebsockets::WebSocket<TokioIo<Upgraded>>,
+    normfs: Arc<NormFS>,
+    client_id: String,
+    mut connection: Connection,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    connection.upgrade().await?;
     let (rx, mut tx) = ws.split(tokio::io::split);
     let mut rx = FragmentCollectorRead::new(rx);
 
@@ -97,7 +125,7 @@ pub async fn handle_websocket(
 
     // Dropping this future, e.g. when the connection's task is cancelled,
     // must not leave the reader running.
-    let _reader = AbortOnDrop(tokio::spawn(async move {
+    let mut reader = AbortOnDrop(tokio::spawn(async move {
         let mut send_control = |frame: Frame<'static>| {
             let control_tx = control_tx.clone();
             async move {
@@ -112,7 +140,18 @@ pub async fn handle_websocket(
                 Ok(frame) => frame,
                 Err(e) => {
                     debug!("WebSocket read error: {:?}", e);
-                    break;
+                    break match e {
+                        WebSocketError::ConnectionClosed | WebSocketError::UnexpectedEOF => {
+                            CloseReason::EndOfStream
+                        }
+                        WebSocketError::IoError(err) => match err.kind() {
+                            std::io::ErrorKind::UnexpectedEof => CloseReason::EndOfStream,
+                            std::io::ErrorKind::TimedOut => CloseReason::TimedOut,
+                            _ => CloseReason::IoError,
+                        },
+                        WebSocketError::SendError(_) => CloseReason::IoError,
+                        _ => CloseReason::ProtocolError,
+                    };
                 }
             };
 
@@ -130,7 +169,7 @@ pub async fn handle_websocket(
                 },
                 OpCode::Close => {
                     debug!("WebSocket close received");
-                    break;
+                    break CloseReason::WebSocketClose;
                 }
                 _ => {}
             }
@@ -138,44 +177,46 @@ pub async fn handle_websocket(
     }));
 
     // The control channel closes once the reader is done and its replies are written.
-    loop {
+    let reason = loop {
         tokio::select! {
             Some(response) = normfs_response_rx.recv() => {
                 let encoded = match response {
                     Ok(encoded) => encoded,
                     Err(e) => {
                         error!("Error encoding normfs response: {}", e);
-                        break;
+                        break CloseReason::ProtocolError;
                     }
                 };
                 if let Err(e) = tx.write_frame(Frame::binary(encoded.into())).await {
                     error!("Error writing normfs response: {:?}", e);
-                    break;
+                    break CloseReason::IoError;
                 }
                 if normfs_response_rx.is_empty() {
                     if let Err(e) = tx.flush().await {
                         error!("Error flushing normfs response: {:?}", e);
-                        break;
+                        break CloseReason::IoError;
                     }
                 }
             }
             control = control_rx.recv() => {
-                let Some(frame) = control else { break };
+                let Some(frame) = control else {
+                    break (&mut reader.0).await.unwrap_or(CloseReason::Unspecified);
+                };
                 let close = frame.opcode == OpCode::Close;
                 if let Err(e) = tx.write_frame(frame).await {
                     error!("Error writing control frame: {:?}", e);
-                    break;
+                    break CloseReason::IoError;
                 }
                 if let Err(e) = tx.flush().await {
                     error!("Error flushing control frame: {:?}", e);
-                    break;
+                    break CloseReason::IoError;
                 }
                 if close {
-                    break;
+                    break CloseReason::WebSocketClose;
                 }
             }
         }
-    }
-
+    };
+    connection.finish(reason);
     Ok(())
 }

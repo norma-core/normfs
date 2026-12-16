@@ -44,13 +44,21 @@ message SetupRequest {
     uint64 version = 1;
 }
 
-message SetupResponse {
-    uint64 version           = 1;
-    bytes  instance_id_bytes = 2;
-    string instance_id       = 3;
+// Listener availability when the server answers the setup request. The
+// identity remains stable while Mesh is disabled. MS_ENABLED says the
+// listener is bound, independent of relay availability and peer access.
+enum MeshStatus {
+    MS_UNSPECIFIED = 0;
+    MS_DISABLED    = 1;
+    MS_ENABLED     = 2;
+}
 
-    // Server's 48-byte ncmesh NodeId. This identifies the peer even when its UDP address changes.
-    bytes mesh_peer_id = 4;
+message SetupResponse {
+    uint64     version           = 1;
+    bytes      instance_id_bytes = 2;
+    string     instance_id       = 3;
+    bytes      mesh_peer_id      = 4; // Public 48-byte ncmesh NodeId.
+    MeshStatus mesh_status       = 5;
 }
 
 message PingRequest {

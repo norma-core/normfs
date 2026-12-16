@@ -45,6 +45,7 @@ normfs_response_decode_setup(const uint8_t *buf, size_t len, struct gremlin_byte
 	err = normfs_SetupResponse_reader_init(&r, m.data, m.len);
 	if (err != GREMLIN_OK) return (int)err;
 	s.version = normfs_SetupResponse_reader_get_version(&r);
+	s.mesh_status = normfs_SetupResponse_reader_get_mesh_status(&r);
 	if (r._has.instance_id_bytes)
 		s.instance_id_bytes = normfs_wire_span_of(buf, len, r.instance_id_bytes);
 	if (r._has.instance_id)

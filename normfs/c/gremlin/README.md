@@ -1,4 +1,4 @@
-`gremlin.h`, `normfs.pb.h` and `normfs_system.pb.h` come from
+`gremlin.h`, `normfs.pb.h`, `normfs_system.pb.h` and `normfs_connections.pb.h` come from
 [gremlin.c](https://github.com/norma-core/gremlin.c), commit 882ff43. The
 generated code normfs calls is proved here, with two exceptions; the `gremlin.h`
 runtime under it is proved by gremlin.c's `verify-runtime`.
@@ -14,7 +14,7 @@ contracts: with ten optional parts in one function the provers do not settle
 its postcondition in their time limit. The same test and
 `normfs/src/proto/event_test.rs`, which decodes what prost wrote, check it.
 
-With `SetupResponse.mesh_peer_id`, the generator rates `ServerResponse` at
+With `SetupResponse.mesh_peer_id` and `mesh_status`, the generator rates `ServerResponse` at
 weight 22 and cost 462. The defaults (21 and 420) silently omit its encoder
 contracts. Build the generator from a temporary copy of the pinned commit
 with those two limits raised. From the NormFS root, with `GREMLIN_C` pointing
@@ -30,7 +30,14 @@ cmake -S "$tmp" -B "$tmp/build"
 cmake --build "$tmp/build" --target gremlinc-gen
 "$tmp/build/gremlinc-gen/gremlinc-gen" -R normfs/proto -o normfs/c/gremlin \
     normfs.proto normfs_system.proto
+"$tmp/build/gremlinc-gen/gremlinc-gen" -R normfs/proto -o normfs/c/gremlin \
+    normfs_connections.proto
 ```
+
+The `verify-connection` and `verify-connection-size` targets check the
+connection reader, writer, encoded length and C entry points used by Rust. The schema keeps the path
+and the optional probe measurement in this file so that the generated
+encoder has contracts for both.
 
 Two of the proofs over these headers run on a workstation, not in CI:
 `verify-request-encode` and `verify-response-decode`.

@@ -50,6 +50,7 @@ impl Server {
     }
 
     pub async fn run(&self) -> Result<(), std::io::Error> {
+        self.normfs.start_connection_log().await?;
         let mut starved: Option<Instant> = None;
         loop {
             let accepted = match self.listener.accept().await {
@@ -88,8 +89,16 @@ impl Server {
 
             let handler = ClientHandler::new(self.normfs.clone(), addr);
             let conn = accepted.conn;
+            let connection = self
+                .normfs
+                .track_socket(
+                    crate::connections::Service::NormFs,
+                    Some(addr),
+                    conn.local_addr().ok(),
+                )
+                .await?;
             tokio::spawn(async move {
-                handler.handle_connection(conn).await;
+                connection.finish(handler.handle_connection(conn).await);
             });
         }
     }

@@ -1,4 +1,4 @@
-//! The wire messages of `proto/normfs.proto` and `proto/normfs_system.proto`.
+//! Queue protocol and the records of the system and connection queues.
 //!
 //! A decoded message is the `Bytes` it arrived in and the spans the C in `c/`
 //! found in them, so a field is read where it lies. An encoder takes its
@@ -107,6 +107,21 @@ macro_rules! wire_enum {
     };
 }
 
+/// Whether the server is listening on the reported Mesh identity at setup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum MeshStatus {
+    Unspecified = 0,
+    Disabled = 1,
+    Enabled = 2,
+}
+wire_enum!(MeshStatus {
+    Unspecified,
+    Disabled,
+    Enabled
+});
+
+pub mod connections;
 pub(crate) mod event;
 #[cfg(test)]
 mod event_test;

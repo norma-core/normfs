@@ -3,6 +3,9 @@ mod bucket_check;
 mod bucket_check_test;
 mod cloud_target;
 mod config;
+pub mod connections;
+#[cfg(test)]
+mod connections_test;
 mod live_direct;
 pub(crate) mod lookup;
 mod mem;
@@ -48,6 +51,7 @@ pub use crate::config::{
     QueueSettings,
 };
 
+pub use connections::CONNECTIONS_QUEUE;
 pub use system::SYSTEM_QUEUE;
 pub use uintn::{Error as UintNError, UintN, UintNType};
 
@@ -103,6 +107,7 @@ pub struct NormFS {
     memory_pointer_task: JoinHandle<()>,
     crypto_ctx: Arc<CryptoContext>,
     mesh_peer_id: ncmesh::NodeId,
+    mesh_listeners: std::sync::Mutex<HashMap<ncmesh::NodeId, usize>>,
     settings: NormFsSettings,
     queue_settings: Arc<RwLock<QueueSettings>>,
     persistence_gate: tokio::sync::RwLock<()>,
@@ -116,6 +121,7 @@ pub struct NormFS {
     bucket_down: std::sync::Mutex<Option<(std::time::Instant, String)>>,
     placer: Placer,
     system_queue: QueueId,
+    connection_log: connections::Log,
     events: EventSink,
     system_writer: system::Writer,
     writes: WriteGate,
@@ -208,8 +214,7 @@ pub enum Error {
     /// The queue is closed ([`NormFS::close_queue`]): writes are refused
     /// until it is started for write again. The data stays readable.
     QueueClosed,
-    /// The queue is NormFS's own ([`SYSTEM_QUEUE`]): it can be read, but
-    /// only NormFS writes or closes it.
+    /// Only NormFS may write or close [`SYSTEM_QUEUE`] and [`CONNECTIONS_QUEUE`].
     ReservedQueue,
     /// The queue's name fails [`QueueId::name_ok`]: its directory would leave the
     /// data directory or land on a path NormFS keeps for itself.
@@ -780,6 +785,15 @@ impl NormFS {
                 .with_override(system.queue().as_str(), config);
         }
 
+        let connection_log = connections::Log::new(queue_resolver.resolve(CONNECTIONS_QUEUE));
+        let config = connections::queue_config(
+            settings.queue_settings.default_config,
+            settings.cloud_settings.is_some() || settings.live_offload,
+        );
+        settings.queue_settings = settings
+            .queue_settings
+            .with_override(connection_log.queue.as_str(), config);
+
         let memory_pointers = Arc::new(
             memory_pointers::MemoryPointers::open(fs.clone(), &path)
                 .await
@@ -973,6 +987,7 @@ impl NormFS {
             lock_key,
             crypto_ctx,
             mesh_peer_id,
+            mesh_listeners: Default::default(),
             settings: settings.clone(),
             queue_settings,
             persistence_gate: Default::default(),
@@ -984,6 +999,7 @@ impl NormFS {
             bucket_down: std::sync::Mutex::new(None),
             placer,
             system_queue: system.queue().clone(),
+            connection_log,
             events,
             system_writer: system::Writer::idle(),
             writes: WriteGate::default(),
@@ -1216,6 +1232,15 @@ impl NormFS {
         self.mesh_peer_id
     }
 
+    /// A shared mux can serve this instance under an identity of its own.
+    pub fn mesh_status(&self, id: ncmesh::NodeId) -> proto::MeshStatus {
+        if self.mesh_listeners.lock().unwrap().contains_key(&id) {
+            proto::MeshStatus::Enabled
+        } else {
+            proto::MeshStatus::Disabled
+        }
+    }
+
     pub fn get_instance_signing_key(&self) -> normfs_crypto::PublicSigningKey {
         self.crypto_ctx.public_signing_key()
     }
@@ -1366,7 +1391,7 @@ impl NormFS {
     }
 
     fn refuse_reserved(&self, queue: &QueueId) -> Result<(), Error> {
-        if queue == &self.system_queue {
+        if queue == &self.system_queue || queue == &self.connection_log.queue {
             return Err(Error::ReservedQueue);
         }
         Ok(())
@@ -2727,6 +2752,7 @@ impl NormFS {
         log::info!(target: "normfs", "Closing NormFS");
 
         // Before the store closes, so what it holds lands with the rest.
+        let log_result = self.connection_log.stop().await;
         self.system_writer.stop().await;
         // The store closes the queues it has now; a write after this point
         // could start one it never flushes.
@@ -2757,6 +2783,7 @@ impl NormFS {
         self.memory_pointers.flush_all().await.map_err(Error::Io)?;
         store_result?;
         wal_result?;
+        log_result.map_err(Error::Io)?;
 
         log::info!(target: "normfs", "NormFS closed successfully");
         Ok(())

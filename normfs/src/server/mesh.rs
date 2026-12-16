@@ -1,6 +1,7 @@
 //! Serve the NormFS binary protocol on a shared ncmesh endpoint.
 
 use super::{frame, CommandProcessor, ResponseSender};
+use crate::connections::{CloseReason, Service};
 use crate::proto::{ClientRequest, Response};
 use crate::NormFS;
 use ncmesh::stream::{MeshStream, MeshStreamListener, MeshStreamMux, PORT_NORMFS};
@@ -15,6 +16,7 @@ use tokio::task::JoinSet;
 
 mod endpoint;
 mod relay;
+mod sessions;
 pub use endpoint::{MeshConfig, MeshEndpoint};
 pub use relay::MeshRelay;
 
@@ -26,12 +28,35 @@ pub enum MeshAccess {
     Only(Vec<NodeId>),
 }
 
+impl MeshAccess {
+    pub fn allows(&self, peer: NodeId) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(ids) => ids.contains(&peer),
+        }
+    }
+}
+
 /// A listener on PORT_NORMFS. The caller retains the mux and its other services.
 pub struct MeshServer {
     listener: MeshStreamListener,
-    local_id: NodeId,
+    handle: ncmesh::service::MeshHandle,
+    events: Option<mpsc::Receiver<ncmesh::service::PeerEvent>>,
     normfs: Arc<NormFS>,
     access: MeshAccess,
+}
+
+impl Drop for MeshServer {
+    fn drop(&mut self) {
+        let id = self.handle.local_node_id();
+        let mut listeners = self.normfs.mesh_listeners.lock().unwrap();
+        if let Some(count) = listeners.get_mut(&id) {
+            *count -= 1;
+            if *count == 0 {
+                listeners.remove(&id);
+            }
+        }
+    }
 }
 
 impl MeshServer {
@@ -42,17 +67,50 @@ impl MeshServer {
     ) -> io::Result<Self> {
         let listener = mux.listen(PORT_NORMFS).await.map_err(io::Error::other)?;
         if access == MeshAccess::All {
-            log::warn!("All authenticated mesh peers can read and write NormFS queues");
+            log::warn!(
+                "All authenticated Mesh peers can read all queues and write application queues"
+            );
         }
+        let id = mux.handle().local_node_id();
+        *normfs.mesh_listeners.lock().unwrap().entry(id).or_default() += 1;
         Ok(Self {
             listener,
-            local_id: mux.handle().local_node_id(),
+            handle: mux.handle().clone(),
+            events: None,
             normfs,
             access,
         })
     }
 
+    /// Attach the independent receiver from
+    /// [ncmesh::service::MeshService::start_observed]. This captures short
+    /// idle sessions, their final paths and authenticated close codes even
+    /// when the mux's raw message queue is full.
+    pub fn with_peer_events(mut self, events: mpsc::Receiver<ncmesh::service::PeerEvent>) -> Self {
+        self.events = Some(events);
+        self
+    }
+
     pub async fn run(mut self) -> io::Result<()> {
+        // A stream can arrive before the first peer event finishes. Prepare
+        // the writer before sampling paths, so the first sample never waits
+        // for storage while a newer one is already available.
+        self.normfs.start_connection_log().await?;
+        let watch = sessions::watch(
+            self.normfs.clone(),
+            self.handle.clone(),
+            self.access.clone(),
+            self.events.take(),
+        );
+        // Continue processing peer events even while a stream waits for
+        // its connection record to be appended.
+        tokio::select! {
+            result = watch => result,
+            result = self.serve_streams() => result,
+        }
+    }
+
+    async fn serve_streams(mut self) -> io::Result<()> {
         let mut connections = JoinSet::new();
         loop {
             tokio::select! {
@@ -61,14 +119,27 @@ impl MeshServer {
                         return Err(io::Error::new(io::ErrorKind::BrokenPipe, "mesh listener closed"));
                     };
                     // The endpoint may also know saved peers or admit them for other services.
-                    if matches!(&self.access, MeshAccess::Only(ids) if !ids.contains(&peer)) {
+                    if !self.access.allows(peer) {
                         continue;
                     }
-                    let processor = CommandProcessor::with_mesh_peer_id(self.normfs.clone(), self.local_id);
+                    let processor = CommandProcessor::with_mesh_peer_id(self.normfs.clone(), self.handle.local_node_id());
+                    let connection = self.normfs.track_mesh_stream(
+                        &self.handle, &stream, PORT_NORMFS, Service::NormFs,
+                    ).await?;
                     connections.spawn(async move {
-                        if let Err(e) = serve(stream, processor).await {
-                            log::debug!("NormFS mesh stream closed: {e}");
-                        }
+                        let reason = match serve(stream, processor).await {
+                            Ok(()) => CloseReason::EndOfStream,
+                            Err(e) => {
+                                log::debug!("NormFS mesh stream closed: {e}");
+                                match e.kind() {
+                                    io::ErrorKind::InvalidData => CloseReason::ProtocolError,
+                                    io::ErrorKind::UnexpectedEof => CloseReason::EndOfStream,
+                                    io::ErrorKind::TimedOut => CloseReason::TimedOut,
+                                    _ => CloseReason::IoError,
+                                }
+                            }
+                        };
+                        connection.finish(reason);
                     });
                 }
                 Some(result) = connections.join_next(), if !connections.is_empty() => {

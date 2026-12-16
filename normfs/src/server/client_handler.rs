@@ -13,6 +13,7 @@ use super::command_processor::{CommandProcessor, ResponseSender};
 use super::frame::{self, FRAME_HEADER_SIZE, FRAME_MAX_PAYLOAD};
 use super::net::{os_error, Conn, SysFd};
 use super::request;
+use crate::connections::CloseReason;
 use crate::proto::Response;
 use crate::NormFS;
 
@@ -212,7 +213,7 @@ impl ClientHandler {
         ClientHandler { normfs, addr }
     }
 
-    pub async fn handle_connection(self, conn: Conn) {
+    pub async fn handle_connection(self, conn: Conn) -> CloseReason {
         debug!("Starting handler (client_addr: {})", self.addr);
         let addr = self.addr;
         let (commands, receiver) = mpsc::unbounded_channel();
@@ -237,9 +238,10 @@ impl ClientHandler {
             pending,
             addr,
         ));
-        Self::drive(conn, receiver, requests, closed, addr).await;
+        let reason = Self::drive(conn, receiver, requests, closed, addr).await;
         let _ = process.await;
         info!("Connection closed (client_addr: {})", addr);
+        reason
     }
 
     async fn process_loop(
@@ -295,7 +297,7 @@ impl ClientHandler {
         requests: mpsc::UnboundedSender<Vec<u8>>,
         closed: Arc<AtomicBool>,
         addr: SocketAddr,
-    ) {
+    ) -> CloseReason {
         let words = |bytes: usize| bytes.div_ceil(8);
         // SAFETY: plain size queries.
         let (rx_size, tx_size, room) = unsafe {
@@ -337,6 +339,7 @@ impl ClientHandler {
             released: false,
             aborted: false,
             write_closed: false,
+            reason: CloseReason::Unspecified,
             start,
         };
         let sleep = tokio::time::sleep(Duration::from_secs(3600));
@@ -384,6 +387,7 @@ impl ClientHandler {
                     }
                     Err(e) => {
                         log_io_error("Error reading message size", addr, &e);
+                        state.reason = CloseReason::IoError;
                         state.release();
                     }
                 },
@@ -396,6 +400,7 @@ impl ClientHandler {
                     }
                     Err(e) => {
                         log_io_error("Error writing response", addr, &e);
+                        state.reason = CloseReason::IoError;
                         state.release();
                     }
                 },
@@ -406,6 +411,7 @@ impl ClientHandler {
         if !state.write_closed && !state.aborted {
             conn.shutdown_write();
         }
+        state.reason
     }
 }
 
@@ -420,6 +426,7 @@ struct Driver {
     released: bool,
     aborted: bool,
     write_closed: bool,
+    reason: CloseReason,
     start: Instant,
 }
 
@@ -573,12 +580,20 @@ impl Driver {
                 EV_READ_CLOSED => {
                     self.buffer = None;
                     self.requests = None;
+                    self.reason = match e.status {
+                        NET_EOF => CloseReason::EndOfStream,
+                        NET_ERR_TOO_LARGE => CloseReason::ProtocolError,
+                        NET_ERR_IO => CloseReason::IoError,
+                        CONN_TIMEOUT => CloseReason::TimedOut,
+                        _ => self.reason,
+                    };
                     log_read_closed(self.addr, e.status, e.os_error, e.value, e.in_payload != 0);
                 }
                 EV_WRITE_CLOSED => {
                     log_io_error("Error writing response", self.addr, &os_error(e.os_error));
                     self.closed.store(true, Ordering::Release);
                     self.write_closed = true;
+                    self.reason = CloseReason::IoError;
                     self.requests = None;
                 }
                 EV_SENT => {

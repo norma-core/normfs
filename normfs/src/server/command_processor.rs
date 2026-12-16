@@ -523,6 +523,7 @@ impl CommandProcessor {
             instance_id_bytes: &instance_id_bytes,
             instance_id: self.normfs.get_instance_id(),
             mesh_peer_id: self.mesh_peer_id.as_bytes(),
+            mesh_status: self.normfs.mesh_status(self.mesh_peer_id),
         };
 
         let _ = sender.send_response(response).await;

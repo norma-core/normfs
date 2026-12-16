@@ -104,13 +104,7 @@ impl Listener {
     }
 
     pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
-        let mut c = CAddr::default();
-        let mut err = 0;
-        // SAFETY: c and err are live for the call, and the descriptor is open.
-        if unsafe { normfs_net_sys_local_addr(self.fd.as_raw_fd(), &mut c, &mut err) } < 0 {
-            return Err(os_error(err));
-        }
-        Ok(from_c_addr(&c))
+        socket_addr(&self.fd)
     }
 
     pub(crate) async fn accept(&self) -> io::Result<Accepted> {
@@ -147,10 +141,24 @@ impl Listener {
     }
 }
 
+fn socket_addr(fd: &AsyncFd<Socket>) -> io::Result<SocketAddr> {
+    let mut c = CAddr::default();
+    let mut err = 0;
+    // SAFETY: c and err are live for the call, and fd keeps the descriptor open.
+    if unsafe { normfs_net_sys_local_addr(fd.as_raw_fd(), &mut c, &mut err) } < 0 {
+        return Err(os_error(err));
+    }
+    Ok(from_c_addr(&c))
+}
+
 /// An accepted connection.
 pub(crate) struct Conn(AsyncFd<Socket>);
 
 impl Conn {
+    pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
+        socket_addr(&self.0)
+    }
+
     pub(crate) fn raw(&self) -> c_int {
         self.0.as_raw_fd()
     }

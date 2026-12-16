@@ -9,6 +9,12 @@ typedef enum normfs_OffsetType {
 	normfs_OffsetType_OT_SHIFT_FROM_TAIL = 1,
 } normfs_OffsetType;
 
+typedef enum normfs_MeshStatus {
+	normfs_MeshStatus_MS_UNSPECIFIED = 0,
+	normfs_MeshStatus_MS_DISABLED = 1,
+	normfs_MeshStatus_MS_ENABLED = 2,
+} normfs_MeshStatus;
+
 typedef enum normfs_WriteResponse_Result {
 	normfs_WriteResponse_Result_WR_DONE = 0,
 	normfs_WriteResponse_Result_WR_SERVER_ERROR = 1,
@@ -3862,6 +3868,7 @@ typedef struct normfs_SetupResponse {
 	struct gremlin_bytes	instance_id_bytes;
 	struct gremlin_bytes	instance_id;
 	struct gremlin_bytes	mesh_peer_id;
+	normfs_MeshStatus	mesh_status;
 	size_t	_size;
 } normfs_SetupResponse;
 
@@ -3900,11 +3907,15 @@ normfs_SetupResponse_cached_size(const normfs_SetupResponse *m)
     logic integer normfs_SetupResponse_mesh_peer_id_size{L}(normfs_SetupResponse *m) =
       m->mesh_peer_id.len > 0 ? 1 + varint_size(m->mesh_peer_id.len) + m->mesh_peer_id.len : 0;
 
+    logic integer normfs_SetupResponse_mesh_status_size{L}(normfs_SetupResponse *m) =
+      m->mesh_status != 0 ? 1 + varint_size(enum_wire(m->mesh_status)) : 0;
+
     logic integer normfs_SetupResponse_tsize{L}(normfs_SetupResponse *m) =
       normfs_SetupResponse_version_size(m) +
       normfs_SetupResponse_instance_id_bytes_size(m) +
       normfs_SetupResponse_instance_id_size(m) +
-      normfs_SetupResponse_mesh_peer_id_size(m);
+      normfs_SetupResponse_mesh_peer_id_size(m) +
+      normfs_SetupResponse_mesh_status_size(m);
 
     predicate normfs_SetupResponse_own{L1,L2}(normfs_SetupResponse *m) =
       \at(m->version, L1) == \at(m->version, L2) &&
@@ -3913,7 +3924,8 @@ normfs_SetupResponse_cached_size(const normfs_SetupResponse *m)
       \at(m->instance_id.len, L1) == \at(m->instance_id.len, L2) &&
       \at(m->instance_id.data, L1) == \at(m->instance_id.data, L2) &&
       \at(m->mesh_peer_id.len, L1) == \at(m->mesh_peer_id.len, L2) &&
-      \at(m->mesh_peer_id.data, L1) == \at(m->mesh_peer_id.data, L2);
+      \at(m->mesh_peer_id.data, L1) == \at(m->mesh_peer_id.data, L2) &&
+      \at(m->mesh_status, L1) == \at(m->mesh_status, L2);
 
     predicate normfs_SetupResponse_nown{L1,L2}(normfs_SetupResponse *m) =
       \at(m->version, L1) == \at(m->version, L2) &&
@@ -3922,7 +3934,8 @@ normfs_SetupResponse_cached_size(const normfs_SetupResponse *m)
       \at(m->instance_id.len, L1) == \at(m->instance_id.len, L2) &&
       \at(m->instance_id.data, L1) == \at(m->instance_id.data, L2) &&
       \at(m->mesh_peer_id.len, L1) == \at(m->mesh_peer_id.len, L2) &&
-      \at(m->mesh_peer_id.data, L1) == \at(m->mesh_peer_id.data, L2);
+      \at(m->mesh_peer_id.data, L1) == \at(m->mesh_peer_id.data, L2) &&
+      \at(m->mesh_status, L1) == \at(m->mesh_status, L2);
 
     predicate normfs_SetupResponse_dsame{L1,L2}(normfs_SetupResponse *m) =
       normfs_SetupResponse_own{L1,L2}(m);
@@ -3957,6 +3970,9 @@ normfs_SetupResponse_cached_size(const normfs_SetupResponse *m)
     lemma normfs_SetupResponse_mesh_peer_id_size_frame{L1,L2}: \forall normfs_SetupResponse *m;
       normfs_SetupResponse_dsame{L1,L2}(m) ==> \at(normfs_SetupResponse_mesh_peer_id_size(m), L1) == \at(normfs_SetupResponse_mesh_peer_id_size(m), L2);
 
+    lemma normfs_SetupResponse_mesh_status_size_frame{L1,L2}: \forall normfs_SetupResponse *m;
+      normfs_SetupResponse_dsame{L1,L2}(m) ==> \at(normfs_SetupResponse_mesh_status_size(m), L1) == \at(normfs_SetupResponse_mesh_status_size(m), L2);
+
     lemma normfs_SetupResponse_tsize_frame{L1,L2}: \forall normfs_SetupResponse *m;
       normfs_SetupResponse_dsame{L1,L2}(m) ==> \at(normfs_SetupResponse_tsize(m), L1) == \at(normfs_SetupResponse_tsize(m), L2);
 
@@ -3978,6 +3994,7 @@ normfs_SetupResponse_cached_size(const normfs_SetupResponse *m)
      ensures normfs_SetupResponse_instance_id_bytes_size(m) >= 0;
      ensures normfs_SetupResponse_instance_id_size(m) >= 0;
      ensures normfs_SetupResponse_mesh_peer_id_size(m) >= 0;
+     ensures normfs_SetupResponse_mesh_status_size(m) >= 0;
      ensures normfs_SetupResponse_tsize(m) >= 0;
   @/
   void normfs_SetupResponse_tsize_nonneg(normfs_SetupResponse *m)
@@ -3986,6 +4003,7 @@ normfs_SetupResponse_cached_size(const normfs_SetupResponse *m)
     /@ assert normfs_SetupResponse_instance_id_bytes_size(m) >= 0; @/
     /@ assert normfs_SetupResponse_instance_id_size(m) >= 0; @/
     /@ assert normfs_SetupResponse_mesh_peer_id_size(m) >= 0; @/
+    /@ assert normfs_SetupResponse_mesh_status_size(m) >= 0; @/
   }
 */
 
@@ -4032,6 +4050,13 @@ normfs_SetupResponse_size(const normfs_SetupResponse *m)
 		   + m->mesh_peer_id.len;
 	}
 	/*@ assert s == \at(s, _A3) + \at(normfs_SetupResponse_mesh_peer_id_size(m), Pre); */
+	/*@ ghost _A4: ; */
+	/*@ assert s + \at(normfs_SetupResponse_mesh_status_size(m), Pre) <= \at(normfs_SetupResponse_tsize(m), Pre); */
+	if (m->mesh_status != 0) {
+		s += 1
+		   + gremlin_varint_size(gremlin_enum_wire(m->mesh_status));
+	}
+	/*@ assert s == \at(s, _A4) + \at(normfs_SetupResponse_mesh_status_size(m), Pre); */
 	/*@ assert s == \at(normfs_SetupResponse_tsize(m), Pre); */
 	/*@ assert normfs_SetupResponse_dsame{Pre,Here}(m); */
 	/*@ ghost _Aw: ; */
@@ -4128,6 +4153,25 @@ normfs_SetupResponse_encode_mesh_peer_id_at(const normfs_SetupResponse *m, uint8
 }
 
 /*@ requires normfs_SetupResponse_valid(m) && normfs_SetupResponse_sized(m);
+    requires _off + normfs_SetupResponse_mesh_status_size(m) <= 0x7fffffffffffffff;
+    requires normfs_SetupResponse_mesh_status_size(m) == 0 || \valid(_buf + (_off .. _off + normfs_SetupResponse_mesh_status_size(m) - 1));
+    requires normfs_SetupResponse_bufsep(m, _buf, _off, _off + normfs_SetupResponse_mesh_status_size(m) - 1);
+    assigns _buf[_off .. _off + normfs_SetupResponse_mesh_status_size(m) - 1];
+    ensures \result == \old(_off + normfs_SetupResponse_mesh_status_size(m));
+*/
+static inline __attribute__((always_inline)) size_t
+normfs_SetupResponse_encode_mesh_status_at(const normfs_SetupResponse *m, uint8_t * __restrict__ _buf, size_t _off)
+{
+	/*@ ghost normfs_SetupResponse_tsize_nonneg((normfs_SetupResponse *)m); */
+	/*@ ghost _A4: ; */
+	if (m->mesh_status != 0) {
+		_off = gremlin_varint32_encode_at(_buf, _off, 40u);
+		_off = gremlin_varint_encode_at(_buf, _off, gremlin_enum_wire(m->mesh_status));
+	}
+	return _off;
+}
+
+/*@ requires normfs_SetupResponse_valid(m) && normfs_SetupResponse_sized(m);
     requires _off + m->_size <= 0x7fffffffffffffff;
     requires m->_size == 0 || \valid(_buf + (_off .. _off + m->_size - 1));
     requires normfs_SetupResponse_bufsep(m, _buf, _off, _off + m->_size - 1);
@@ -4157,6 +4201,11 @@ normfs_SetupResponse_encode_at(const normfs_SetupResponse *m, uint8_t * __restri
 	/*@ assert _off + \at(normfs_SetupResponse_mesh_peer_id_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
 	_off = normfs_SetupResponse_encode_mesh_peer_id_at(m, _buf, _off);
 	/*@ assert _off == \at(_off, _A3) + \at(normfs_SetupResponse_mesh_peer_id_size(m), Pre); */
+	/*@ ghost _A4: ; */
+	/*@ assert normfs_SetupResponse_own{Pre,Here}(m); */
+	/*@ assert _off + \at(normfs_SetupResponse_mesh_status_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
+	_off = normfs_SetupResponse_encode_mesh_status_at(m, _buf, _off);
+	/*@ assert _off == \at(_off, _A4) + \at(normfs_SetupResponse_mesh_status_size(m), Pre); */
 	/*@ assert _off == \at(_off, Pre) + \at(normfs_SetupResponse_tsize(m), Pre); */
 	return _off;
 }
@@ -4184,11 +4233,13 @@ typedef struct normfs_SetupResponse_reader {
 		unsigned	instance_id_bytes : 1;
 		unsigned	instance_id : 1;
 		unsigned	mesh_peer_id : 1;
+		unsigned	mesh_status : 1;
 	} _has;
 	uint64_t	version;
 	struct gremlin_bytes	instance_id_bytes;
 	struct gremlin_bytes	instance_id;
 	struct gremlin_bytes	mesh_peer_id;
+	normfs_MeshStatus	mesh_status;
 } normfs_SetupResponse_reader;
 
 /*@ predicate normfs_SetupResponse_reader_spans{L}(normfs_SetupResponse_reader *r, uint8_t *s, integer n) =
@@ -4271,6 +4322,15 @@ normfs_SetupResponse_reader_init(normfs_SetupResponse_reader *r, const uint8_t *
 			r->_has.mesh_peer_id = 1;
 			continue;
 		}
+		if (t.value == 40u /* field 5, GREMLIN_WIRE_VARINT */) {
+			struct gremlin_varint_decode_result d =
+				gremlin_varint_decode(src + offset, len - offset);
+			if (d.error != GREMLIN_OK) return d.error;
+			offset += d.consumed;
+			r->mesh_status = (normfs_MeshStatus)(int32_t)(uint32_t)d.value;
+			r->_has.mesh_status = 1;
+			continue;
+		}
 		unsigned _wt = (unsigned)(t.value % 8u);
 		if (_wt == 6u || _wt == 7u) return GREMLIN_ERROR_INVALID_WIRE_TYPE;
 		if (t.value / 8u == 0u) return GREMLIN_ERROR_INVALID_FIELD_NUM;
@@ -4329,6 +4389,18 @@ normfs_SetupResponse_reader_get_mesh_peer_id(const normfs_SetupResponse_reader *
 {
 	if (r == NULL || !r->_has.mesh_peer_id) return (struct gremlin_bytes){ NULL, 0 };
 	return r->mesh_peer_id;
+}
+
+/*@ requires r == \null || \valid_read(r);
+    assigns \nothing;
+    ensures r != \null && r->_has.mesh_status ==> \result == r->mesh_status;
+    ensures !(r != \null && r->_has.mesh_status) ==> \result == 0;
+*/
+static inline normfs_MeshStatus
+normfs_SetupResponse_reader_get_mesh_status(const normfs_SetupResponse_reader *r)
+{
+	if (r == NULL || !r->_has.mesh_status) return 0;
+	return r->mesh_status;
 }
 
 typedef struct normfs_PingResponse {

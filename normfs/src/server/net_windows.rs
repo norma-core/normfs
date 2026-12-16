@@ -76,6 +76,10 @@ impl Ready<'_> {
 }
 
 impl Conn {
+    pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
+
     pub(crate) fn raw(&self) -> SysFd {
         self.0.as_raw_socket() as SysFd
     }

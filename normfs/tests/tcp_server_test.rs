@@ -53,7 +53,34 @@ async fn setup_reports_both_identities_without_a_mesh_listener() {
         setup.mesh_peer_id().as_ref(),
         fs.get_mesh_peer_id().as_bytes()
     );
+    assert_eq!(setup.mesh_status(), normfs::proto::MeshStatus::Disabled);
     assert!(!dir.path().join(".mesh").exists());
+}
+
+#[tokio::test]
+async fn tcp_setup_tracks_a_mesh_listener_without_changing_the_server_id() {
+    use normfs::proto::MeshStatus;
+    use normfs::server::mesh::MeshConfig;
+
+    let dir = TempDir::new().unwrap();
+    let fs = memory_fs(&dir, QueueSettings::default()).await;
+    let mut stream = connect(fs.clone()).await;
+    let peer = fs.get_mesh_peer_id();
+    let cfg = MeshConfig::new("127.0.0.1:0".parse().unwrap());
+    let endpoint = cfg.bind(fs.clone()).await.unwrap();
+    let message = message(&Request::Setup { version: 1 });
+    stream.write_all(&message).await.unwrap();
+    let reply = read_response(&mut stream).await;
+    let setup = reply.setup().unwrap();
+    assert_eq!(setup.mesh_peer_id().as_ref(), peer.as_bytes());
+    assert_eq!(setup.mesh_status(), MeshStatus::Enabled);
+
+    endpoint.run_until(async { Ok(()) }).await.unwrap();
+    stream.write_all(&message).await.unwrap();
+    let reply = read_response(&mut stream).await;
+    let setup = reply.setup().unwrap();
+    assert_eq!(setup.mesh_peer_id().as_ref(), peer.as_bytes());
+    assert_eq!(setup.mesh_status(), MeshStatus::Disabled);
 }
 
 fn write_message(write_id: u64, queue: &str, data: Vec<u8>) -> Vec<u8> {

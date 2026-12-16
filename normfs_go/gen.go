@@ -20,7 +20,8 @@ func run() error {
 	fmt.Println("Generating protobuf code...")
 	cmd := exec.Command(
 		"gremlinc",
-		"-src", "./../proto",
+		"-src", "../normfs/proto",
+		"-ignore", "normfs_system.proto",
 		"-out", "./pb",
 		"-module", "github.com/norma-core/normfs/normfs_go/pb",
 	)
@@ -30,6 +31,9 @@ func run() error {
 		return fmt.Errorf("failed to generate protobuf code: %w", err)
 	}
 
+	if err := exec.Command("gofmt", "-w", "./pb").Run(); err != nil {
+		return fmt.Errorf("format generated messages: %w", err)
+	}
 	fmt.Println("✓ Protobuf code generated successfully!")
 	return nil
 }

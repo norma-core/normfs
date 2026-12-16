@@ -20,6 +20,7 @@ impl MeshRelay {
         let clock = MonotonicClock::new();
         let mut state =
             RelayState::new(1024, 8, 1024, 1, clock.now_ms()).map_err(io::Error::other)?;
+        state.set_trace_hop(ncmesh::RelayHop::ephemeral_udp().map_err(io::Error::other)?);
         let limits = RelayRateLimits::from_mbps_and_pps(20, 5000, 100, 25000);
         state
             .set_limits(limits, clock.now_ms())

@@ -88,6 +88,56 @@ queue when cloud is configured, and in memory when queues keep nothing on disk
 by default.
 `NormFsSettings::system_queue` turns it off.
 
+### Connection history
+
+Every hosted NormFS server records accepted connections in
+`normfs/connections`. Read it like any other queue. Each entry is a
+[`normfs.connections.Event`](normfs/proto/normfs_connections.proto).
+In Rust, `normfs::proto::connections::Event::decode(entry.data)` borrows
+the encoded fields. The 16-byte connection ID joins an open, path and
+measurement changes, an optional HTTP upgrade and a disconnect. A
+reconnect gets a new ID. Hosts can use `track_socket` and `track_mesh_stream`
+to include their own HTTP and WebSocket traffic.
+
+A Mesh session can stay open with no streams. Each service stream has its
+own connection ID, stream ID and virtual port. Mesh records include the two
+authenticated Mesh IDs. TCP clients have socket addresses only. The last
+inbound path on a disconnect includes the direct address or nearest relay
+and any reported relay IDs in traversal order. Reports may be absent and
+relays can misreport them. A peer close code is an application-defined
+byte, including zero. A missing reason means the server did not observe
+one. The server never copies request bodies or close text into the log.
+
+For a counter, read only the newest entry with `OT_SHIFT_FROM_TAIL`,
+offset zero, limit one and step one. Each event's `active_count` includes
+all open sockets, Mesh sessions and streams after that event. An HTTP
+upgrade keeps the same connection ID and count.
+
+For the full list, copy that event's `startup_id` into `Offset.id.raw`.
+Read with `OT_ABSOLUTE`, limit zero and step one to replay the current run
+and keep receiving changes. Each startup entry points to itself. Clear
+the list and recent disconnects on `CK_STARTED`. Remove an ID on
+`CK_DISCONNECTED` and insert or replace it for `CK_CONNECTED`, `CK_UPGRADED`,
+`CK_PATH_CHANGED` or `CK_STATUS`. Each connection event carries the latest
+path. Measurement changes are rate-limited. Earlier runs remain readable
+in the same queue.
+
+The built-in Mesh endpoint consumes peer events and checks the session
+table once per second. For a shared mux, call `MeshService::start_observed`.
+Give the ordinary events to `MeshStreamMux::new` and the separate peer
+receiver to `server.with_peer_events(peers)`. Raw traffic cannot fill this
+second queue. Without it, the server can miss a short idle session
+or a peer close code between samples. A silent peer stays connected until
+its session expires.
+
+Clients have read-only access to this queue. Anyone with queue read access can
+see the full IDs and addresses. History uses the local WAL and store,
+including with cloud-only application queues, and follows the configured
+offload and retention rules. A memory-only default keeps the history in
+memory.
+
+### Compression
+
 Store compression is configured per queue in the embedded API: `Zstd` is the
 default, and `None` avoids recompressing payloads such as JPEG. Read responses
 use zstd only when the client accepts it and the queue enables it; a client
@@ -237,7 +287,7 @@ ncmesh streams on loopback, run the same binary with Mesh enabled.
   --mesh-only --mesh-listen 127.0.0.1:47621
 ```
 
-**By default, every authenticated mesh peer can read and write all queues.**
+**By default, every authenticated Mesh peer can read all queues and write application queues.**
 Omit `--mesh-allow-peer` or pass `--mesh-allow-peer '*'` for this behavior.
 To restrict access, repeat `--mesh-allow-peer NODE_ID` for each permitted
 client (hex or base64url). Previously paired peers outside the list lose
@@ -255,11 +305,12 @@ identity from the data directory's `.crypto_seed` and stores peer state in
 `.mesh/`.
 
 `fs.get_mesh_peer_id()` returns the public `NodeId` before binding.
-TCP and WebSocket clients can send `Request::Setup { version: 1 }` and read
-`response.setup().unwrap().mesh_peer_id()`. The 48 bytes identify the peer
-even when Mesh is disabled. Clients still need a reachable address or relay.
-A server that omits the field yields empty bytes. The 32-byte NormFS instance
-ID remains separate.
+For any transport, send `Request::Setup { version: 1 }`. The setup response
+includes the 48-byte `mesh_peer_id` and a `mesh_status` enum. Advertise the
+address only for `MS_ENABLED` with a valid ID. `MS_DISABLED` means the
+listener is off. `MS_UNSPECIFIED` or an unknown value gives no assurance
+of availability. The ID stays the same when disabled. Clients still need
+a reachable address or relay. The 32-byte NormFS instance ID is separate.
 
 - Without `--mesh-listen`, the server starts only TCP. With it, TCP also
   listens on `--addr` (default `0.0.0.0:8888`) unless you pass `--mesh-only`.
@@ -491,8 +542,13 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.3** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.4** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.4 records TCP, WebSocket and Mesh [connection history](#connection-history)
+in one queue. Setup reports listener availability in `mesh_status`.
+Mesh connections use ncmesh 0.0.6 to report the last observed relay path,
+round-trip time and probe loss.
 
 Version 0.7.3 uses ncmesh 0.0.5 to keep late relay discovery replies from
 interrupting path comparisons. The Go client sends each request and its
