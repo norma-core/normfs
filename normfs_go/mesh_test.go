@@ -16,6 +16,8 @@ import (
 	"time"
 
 	ncmesh "github.com/norma-core/ncmesh/src/shared/meshgo"
+	"github.com/norma-core/normfs/normfs_go/pb/connections"
+	"github.com/norma-core/normfs/normfs_go/uintn"
 )
 
 func TestSetupPeer(t *testing.T) {
@@ -87,6 +89,45 @@ func TestMeshServer(t *testing.T) {
 	t.Run("relay", func(t *testing.T) { exerciseMesh(t, true) })
 }
 
+// This client is the only allowed peer. Read the server's view over the
+// stream being inspected, including the relay's report when present.
+func checkLiveStream(t *testing.T, c MeshClient, peer ncmesh.ID, relay bool) {
+	t.Helper()
+	local := c.MeshPeerID()
+	read := c.ReadFromOffset("normfs/connections/live", uintn.FromU64(0), 0, 1, 4)
+	found := false
+	for entry := range read.Data {
+		var event connections.EventReader
+		if err := event.Unmarshal(entry.Data); err != nil {
+			t.Fatal(err)
+		}
+		if event.GetKind() != connections.Kind_CK_LIVE || len(event.GetConnectionId()) != 16 {
+			t.Fatal("invalid live record")
+		}
+		path := event.GetPath()
+		if path == nil || !bytes.Equal(path.GetPeerId(), peer[:]) || !bytes.Equal(path.GetLocalId(), local[:]) {
+			t.Fatal("unexpected authenticated endpoints")
+		}
+		if relay {
+			if path.GetTransport() != connections.Transport_CT_RELAY_UDP || len(path.GetVia()) != 8 || path.GetTcpMask() != 0 {
+				t.Fatalf("expected the embedded UDP relay, got %v, %d hop bytes, TCP mask %d", path.GetTransport(), len(path.GetVia()), path.GetTcpMask())
+			}
+		} else if path.GetTransport() != connections.Transport_CT_DIRECT_UDP || len(path.GetVia()) != 0 {
+			t.Fatal("expected direct UDP without relay hops")
+		}
+		if event.GetService() != connections.Service_CS_NORMFS {
+			continue
+		}
+		if found || event.GetVirtualPort() != uint32(ncmesh.PortNormFS) {
+			t.Fatal("expected a single NormFS stream")
+		}
+		found = true
+	}
+	if read.Err != nil || !found {
+		t.Fatalf("missing live stream: %v", read.Err)
+	}
+}
+
 func exerciseMesh(t *testing.T, relay bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -115,6 +156,7 @@ func exerciseMesh(t *testing.T, relay bool) {
 	if c.MeshPeerID() != id {
 		t.Fatal("unexpected Mesh peer")
 	}
+	checkLiveStream(t, c, ep.ID(), relay)
 	const name = "mesh/loopback"
 	messages := [][]byte{[]byte("first"), bytes.Repeat([]byte{0x41, 0x42}, 16384)}
 	ids, err := c.EnqueuePack(name, messages)

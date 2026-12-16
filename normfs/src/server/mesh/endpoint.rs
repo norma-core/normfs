@@ -69,9 +69,11 @@ impl MeshConfig {
             None
         };
 
-        let (handle, events, worker) = MeshService::start(config).await?;
+        let (handle, events, peers, worker) = MeshService::start_observed(config).await?;
         let (mux, _) = MeshStreamMux::new(handle, events);
-        let server = MeshServer::new(&mux, fs, self.access).await?;
+        let server = MeshServer::new(&mux, fs, self.access)
+            .await?
+            .with_peer_events(peers);
         log::info!(
             "NormFS mesh node {} listening on {}",
             mux.handle().local_node_id(),

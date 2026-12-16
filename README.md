@@ -88,6 +88,46 @@ queue when cloud is configured, and in memory when queues keep nothing on disk
 by default.
 `NormFsSettings::system_queue` turns it off.
 
+### Connection history
+
+Every hosted NormFS server records accepted connections in
+`normfs/connections`. Read it like any other queue. Each entry is a
+[`normfs.connections.Event`](normfs/proto/normfs_connections.proto).
+In Rust, `normfs::proto::connections::Event::decode(entry.data)` borrows
+the encoded fields. The 16-byte connection ID joins an open, zero or more
+path changes or HTTP upgrades, and a disconnect. A reconnect gets a new ID.
+
+A Mesh session can stay open with no streams. Each service stream has its
+own connection ID, stream ID and virtual port. Mesh records include the two
+authenticated Mesh IDs. TCP clients have socket addresses only. The last
+inbound path on a disconnect includes the direct address or nearest relay
+and any reported relay IDs in traversal order. Reports may be absent and
+relays can misreport them. A peer close code is an application-defined
+byte, including zero. A missing reason means the server did not observe
+one. The server never copies request bodies or close text into the log.
+
+Read `normfs/connections/live` at offset zero with limit zero for the full
+current snapshot, or call `NormFS::connections()` in process. Each read is
+finite and starts a fresh enumeration. Its ordinals are local to the
+snapshot. Use the connection IDs to match rows across snapshots. An abrupt
+process exit can leave an unmatched open in history.
+
+The built-in Mesh endpoint consumes peer events and checks the session
+table once per second. For a shared mux, call `MeshService::start_observed`.
+Give the ordinary events to `MeshStreamMux::new` and the separate peer
+receiver to `server.with_peer_events(peers)`. Raw traffic cannot fill this
+second queue. Without it, the server can miss a short idle session
+or a peer close code between samples. A silent peer remains in the snapshot
+until its session expires.
+
+Both queues are read-only for clients. Anyone with queue read access can
+see the full IDs and addresses. History uses the local WAL and store,
+including with cloud-only application queues, and follows the configured
+offload and retention rules. A memory-only default keeps the history in
+memory. The live snapshot never goes to disk.
+
+### Compression
+
 Store compression is configured per queue in the embedded API: `Zstd` is the
 default, and `None` avoids recompressing payloads such as JPEG. Read responses
 use zstd only when the client accepts it and the queue enables it; a client
@@ -491,8 +531,12 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.3** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.4** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.4 adds [connection history](#connection-history) and a live
+snapshot of server connections. Mesh connections use ncmesh 0.0.6 to
+report the last observed relay path, round-trip time and probe loss.
 
 Version 0.7.3 uses ncmesh 0.0.5 to keep late relay discovery replies from
 interrupting path comparisons. The Go client sends each request and its

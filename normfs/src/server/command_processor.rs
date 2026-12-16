@@ -707,9 +707,10 @@ impl CommandProcessor {
         let normfs = self.normfs.clone();
         let queue_id_clone = queue_id.clone();
         let read_handle = tokio::spawn(async move {
+            // The public read path also handles server snapshots and the
+            // current offload provider for a live queue.
             let read = normfs
-                .reader_fsm
-                .read(queue_id_clone, position, limit, step, tx)
+                .read(&queue_id_clone, position, limit, step, tx)
                 .await;
             if matches!(read, Ok(true)) {
                 following.mark();

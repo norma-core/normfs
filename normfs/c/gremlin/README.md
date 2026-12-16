@@ -1,4 +1,4 @@
-`gremlin.h`, `normfs.pb.h` and `normfs_system.pb.h` come from
+`gremlin.h`, `normfs.pb.h`, `normfs_system.pb.h` and `normfs_connections.pb.h` come from
 [gremlin.c](https://github.com/norma-core/gremlin.c), commit 882ff43. The
 generated code normfs calls is proved here, with two exceptions; the `gremlin.h`
 runtime under it is proved by gremlin.c's `verify-runtime`.
@@ -30,7 +30,14 @@ cmake -S "$tmp" -B "$tmp/build"
 cmake --build "$tmp/build" --target gremlinc-gen
 "$tmp/build/gremlinc-gen/gremlinc-gen" -R normfs/proto -o normfs/c/gremlin \
     normfs.proto normfs_system.proto
+"$tmp/build/gremlinc-gen/gremlinc-gen" -R normfs/proto -o normfs/c/gremlin \
+    normfs_connections.proto
 ```
+
+The `verify-connection` target checks the connection reader, writer and
+the C entry points that expose them to Rust. The schema keeps the path
+and the optional probe measurement in this file so that the generated
+encoder has contracts for both.
 
 Two of the proofs over these headers run on a workstation, not in CI:
 `verify-request-encode` and `verify-response-decode`.

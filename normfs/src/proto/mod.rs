@@ -1,4 +1,4 @@
-//! The wire messages of `proto/normfs.proto` and `proto/normfs_system.proto`.
+//! Queue protocol and the records of the system and connection queues.
 //!
 //! A decoded message is the `Bytes` it arrived in and the spans the C in `c/`
 //! found in them, so a field is read where it lies. An encoder takes its
@@ -107,6 +107,7 @@ macro_rules! wire_enum {
     };
 }
 
+pub mod connections;
 pub(crate) mod event;
 #[cfg(test)]
 mod event_test;

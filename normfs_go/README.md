@@ -227,7 +227,17 @@ func main() {
 
 ## Protocol
 
-The Go client uses NormFS's Protocol Buffers-based wire protocol over TCP. The protocol specification is defined in the `proto/` directory of the main repository.
+TCP and Mesh carry the same [NormFS protocol](../normfs/proto/normfs.proto).
+For a finite snapshot of current connections, call
+`client.ReadFromOffset("normfs/connections/live", uintn.FromU64(0), 0, 1, 8)`.
+Read `normfs/connections` for the event history. Both return
+[connection records](../normfs/proto/normfs_connections.proto) in each
+entry's data. Import `github.com/norma-core/normfs/normfs_go/pb/connections`
+and call `event.Unmarshal(entry.Data)` on a fresh `connections.EventReader`
+per entry. Fields borrow the entry buffer. Use `event.GetConnectionId()`
+to match an open with its close and `event.GetPath().GetPeerId()` for the
+authenticated Mesh endpoint. Anyone with queue read access can see these
+IDs and addresses.
 
 ## Building
 
@@ -241,7 +251,7 @@ go run gen.go
 
 ## Requirements
 
-- Go 1.21+
+- Go 1.26+
 - NormFS server running (see [main README](../README.md))
 
 ## License

@@ -88,8 +88,16 @@ impl Server {
 
             let handler = ClientHandler::new(self.normfs.clone(), addr);
             let conn = accepted.conn;
+            let connection = self
+                .normfs
+                .socket_connected(
+                    crate::connections::Service::NormFs,
+                    Some(addr),
+                    conn.local_addr().ok(),
+                )
+                .await?;
             tokio::spawn(async move {
-                handler.handle_connection(conn).await;
+                connection.finish(handler.handle_connection(conn).await);
             });
         }
     }

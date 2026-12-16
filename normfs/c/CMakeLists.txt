@@ -16,6 +16,7 @@ set(NORMFS_FS_C "${CMAKE_CURRENT_SOURCE_DIR}/../../normfs-fs/c"
 add_library(normfs_c STATIC src/disk_monitor.c src/disk_monitor_sys.c src/frame.c
     src/conn.c src/net.c src/net_sys.c src/request.c src/response.c src/walk.c
     src/request_encode.c src/response_decode.c src/event_encode.c src/event_decode.c
+    src/connection.c
     ${NORMFS_FS_C}/src/fs_dir.c ${NORMFS_FS_C}/src/fs_sys.c)
 target_include_directories(normfs_c PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -503,12 +504,102 @@ if(FRAMAC)
         VERBATIM
     )
 
+    set(NORMFS_CONNECTION_WP_FCTS
+        normfs_connections_Measurement_cached_size
+        normfs_connections_Measurement_tsize_nonneg
+        normfs_connections_Measurement_size
+        normfs_connections_Measurement_encode_probe_at
+        normfs_connections_Measurement_encode_rtt_ms_at
+        normfs_connections_Measurement_encode_loss_bp_at
+        normfs_connections_Measurement_encode_at
+        normfs_connections_Measurement_reader_init
+        normfs_connections_Measurement_reader_get_probe
+        normfs_connections_Measurement_reader_get_rtt_ms
+        normfs_connections_Measurement_reader_get_loss_bp
+        normfs_connections_Path_cached_size
+        normfs_connections_Path_tsize_nonneg
+        normfs_connections_Path_size
+        normfs_connections_Path_encode_transport_at
+        normfs_connections_Path_encode_remote_at
+        normfs_connections_Path_encode_local_at
+        normfs_connections_Path_encode_peer_id_at
+        normfs_connections_Path_encode_local_id_at
+        normfs_connections_Path_encode_via_at
+        normfs_connections_Path_encode_tcp_mask_at
+        normfs_connections_Path_encode_at
+        normfs_connections_Path_reader_init
+        normfs_connections_Path_reader_get_transport
+        normfs_connections_Path_reader_get_tcp_mask
+        normfs_connections_Event_cached_size
+        normfs_connections_Event_tsize_nonneg
+        normfs_connections_Event_encode_kind_at
+        normfs_connections_Event_encode_connection_id_at
+        normfs_connections_Event_encode_local_stamp_ns_at
+        normfs_connections_Event_encode_duration_ns_at
+        normfs_connections_Event_encode_service_at
+        normfs_connections_Event_encode_stream_id_at
+        normfs_connections_Event_encode_virtual_port_at
+        normfs_connections_Event_encode_path_at
+        normfs_connections_Event_encode_measurement_at
+        normfs_connections_Event_encode_close_reason_at
+        normfs_connections_Event_encode_peer_code_at
+        normfs_connections_Event_encode_at
+        normfs_connections_Event_reader_init
+        normfs_connections_Event_reader_get_kind
+        normfs_connections_Event_reader_get_local_stamp_ns
+        normfs_connections_Event_reader_get_duration_ns
+        normfs_connections_Event_reader_get_service
+        normfs_connections_Event_reader_get_stream_id
+        normfs_connections_Event_reader_get_virtual_port
+        normfs_connections_Event_reader_get_close_reason
+        normfs_connections_Event_reader_get_peer_code
+        normfs_wire_span_of
+        normfs_wire_repeats
+        normfs_connection_size
+        normfs_connection_encode
+        normfs_connection_decode)
+    # Event_size updates two nested size caches. Splitting each branch
+    # duplicates the frame conditions for both children hundreds of times.
+    # Prove it separately with combined branches, retaining every RTE check,
+    # postcondition and smoke test. Both targets run in the CI matrix.
+    function(normfs_add_wp_target target fcts comment)
+        string(REPLACE ";" "," fcts_arg "${fcts}")
+        add_custom_target(${target}
+            COMMAND ${FRAMAC}
+                -machdep gcc_x86_64
+                -wp-report-json ${CMAKE_CURRENT_BINARY_DIR}/${target}.json
+                -wp -wp-rte -wp-timeout 240
+                -wp-split-conj ${ARGN}
+                -wp-prover alt-ergo,z3
+                -wp-par ${NPROC}
+                -wp-cache none
+                -wp-cache-env
+                -wp-smoke-tests
+                -wp-msg-key shell
+                -kernel-warn-key annot:missing-spec=inactive
+                -wp-warn-key pedantic-assigns=inactive
+                -wp-no-warn-memory-model
+                -cpp-extra-args=-I${CMAKE_CURRENT_SOURCE_DIR}/include\ -I${CMAKE_CURRENT_SOURCE_DIR}/gremlin
+                -wp-fct ${fcts_arg}
+                src/connection.c
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+            COMMENT "${comment}"
+            VERBATIM
+        )
+    endfunction()
+
+    normfs_add_wp_target(verify-connection
+        "${NORMFS_CONNECTION_WP_FCTS}" "WP: NormFS connection event codec" -wp-split)
+    normfs_add_wp_target(verify-connection-size
+        normfs_connections_Event_size "WP: NormFS connection event size")
+
     # src/event_encode.c and src/event_decode.c have no target: the generated
     # event writer carries no contracts, and the decoder's postcondition is past
     # the provers' time limit. tests/test_event.c checks both.
 
     # The generated frame lemmas the _size proofs use; a -wp-fct run leaves
-    # them out. tip runs the induction strategies normfs.pb.h declares.
+    # them out. connection.c includes both protocol and connection headers.
+    # tip runs the generated induction strategies.
     add_custom_target(verify-gremlin-lemmas
         COMMAND ${FRAMAC}
             -machdep gcc_x86_64
@@ -522,9 +613,9 @@ if(FRAMAC)
             -wp-no-warn-memory-model
             -cpp-extra-args=-I${CMAKE_CURRENT_SOURCE_DIR}/include\ -I${CMAKE_CURRENT_SOURCE_DIR}/gremlin
             -wp-prop=@lemma
-            src/response.c
+            src/connection.c
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        COMMENT "WP: lemmas of the generated normfs.pb.h"
+        COMMENT "WP: frame lemmas of the generated protocol and connection headers"
         VERBATIM
     )
 
