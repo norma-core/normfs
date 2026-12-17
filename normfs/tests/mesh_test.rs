@@ -403,6 +403,79 @@ async fn idle_mesh_peers_keep_the_last_path_and_their_own_close_code() {
 }
 
 #[tokio::test]
+async fn silent_peer_releases_its_session_and_idle_normfs_stream() {
+    timeout(TIMEOUT, async {
+        let dir = TempDir::new().unwrap();
+        let fs = common::memory_fs(&dir, QueueSettings::all_active()).await;
+        let local = LOCAL.parse().unwrap();
+        let host = MeshConfig::new(local).bind(fs.clone()).await.unwrap();
+        let id = host.mux().handle().local_node_id();
+        let addr = host.mux().handle().local_addr();
+        let invite = host.invite().clone().with_direct_addrs([addr]);
+        let (stop, done) = tokio::sync::oneshot::channel();
+        let serving =
+            tokio::spawn(host.run_until(async { done.await.map_err(std::io::Error::other) }));
+
+        let cfg = MeshServiceConfig::new(dir.path().join("client"), local);
+        let mut previous = None;
+        for sequence in [1, 2] {
+            let (client, events, worker) = MeshService::start(cfg.clone()).await.unwrap();
+            let (dialer, _) = MeshStreamMux::new(client.clone(), events);
+            let peer = client.local_node_id();
+            let address = if let Some(first) = previous {
+                assert_eq!(first, peer);
+                MeshAddress::new(id).with_direct_addrs([addr])
+            } else {
+                invite.clone()
+            };
+            client.connect_address(address).await.unwrap();
+            let mut stream = dialer.connect(id, PORT_NORMFS).await.unwrap();
+            send(
+                &mut stream,
+                Request::Ping {
+                    sequence,
+                    client_timestamp_ns: 0,
+                },
+            )
+            .await;
+            let pong = recv(&mut stream).await.ping().unwrap();
+            assert_eq!(pong.request.unwrap().sequence, sequence);
+            let live = loop {
+                let rows = open_connections(&fs).await;
+                if rows.len() >= 2 {
+                    break rows;
+                }
+                tokio::task::yield_now().await;
+            };
+            assert_eq!(live.len(), 2);
+            assert!(live.iter().all(|c| c.peer_id() == peer.as_bytes()));
+            assert!(live.iter().any(|c| c.service() == Service::MeshSession));
+            assert!(live.iter().any(|c| c.service() == Service::NormFs));
+
+            if previous.is_none() {
+                // Keep the stream open while losing the transport. Neither a
+                // stream FIN nor a session CLOSE can wake the server reader.
+                worker.abort();
+                assert!(worker.await.unwrap_err().is_cancelled());
+                while !open_connections(&fs).await.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                previous = Some(peer);
+            } else {
+                client.shutdown().await;
+                worker.await.unwrap();
+            }
+            dialer.shutdown().await;
+        }
+        stop.send(()).unwrap();
+        serving.await.unwrap().unwrap();
+        fs.close().await.unwrap();
+    })
+    .await
+    .expect("stale connection or same-identity reconnect stalled");
+}
+
+#[tokio::test]
 async fn direct_udp_without_relays() {
     timeout(TIMEOUT, exchange(None)).await.unwrap();
 }

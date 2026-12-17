@@ -560,8 +560,14 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.6** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.7** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.7 uses ncmesh 0.1.3 in the Rust server and Go client.
+By default, Mesh waits ten seconds for a silent peer before closing the
+session and resetting its streams. This gives a peer time to switch
+networks. A restarted peer can reconnect with the same identity. Routine
+key rotation keeps active streams open.
 
 Version 0.7.6 fixes a race when reopening a queue while its write-ahead
 log is being archived. Earlier versions could reuse file and entry IDs
@@ -573,7 +579,7 @@ event and names the replay pointer `startup_offset`. The connection record
 layout changed. Use matching readers and start replay at the latest
 `CK_STARTED` written by 0.7.5.
 
-Mesh uses ncmesh 0.1.1. New peers need a permanent private invite.
+New Mesh peers need a permanent private invite.
 Paired peers can reconnect with the shorter public Mesh ID. A host that
 enables sharing on a Viewer WebSocket can return the invite in response
 to `MSH_INVITE`. Routine setup keeps the public ID and listener status.
