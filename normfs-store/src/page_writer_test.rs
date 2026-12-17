@@ -278,6 +278,22 @@ async fn close_reports_a_file_that_did_not_land_and_keeps_trying() {
 
 /// Reads a store file back through the same code every reader uses, and
 /// returns `(num_entries_before, records)`.
+/// The local sink announces the file after fsync. Give that operation the
+/// same budget as WAL migration before checking the writer's entry ack.
+async fn expect_stored(
+    f: &mut Fixture,
+    store_done: &mut mpsc::UnboundedReceiver<(QueueId, UintN)>,
+    file_id: u64,
+    last_entry: u64,
+) {
+    let stored = tokio::time::timeout(Duration::from_secs(10), store_done.recv())
+        .await
+        .expect("store file did not land")
+        .expect("store channel open");
+    assert_eq!(stored, (f.queue.clone(), UintN::from(file_id)));
+    assert_eq!(next_id(&mut f.written_rx).await, UintN::from(last_entry));
+}
+
 async fn read_back(f: &Fixture, file_id: u64) -> (u64, Vec<Vec<u8>>) {
     let file_id = UintN::from(file_id);
     let bytes = f
@@ -313,13 +329,12 @@ async fn full_pages_flushes_and_close_each_land_one_store_file() {
     for i in 0..3u64 {
         f.pool.place(i, &RECORD).await.unwrap();
     }
-    settle().await;
-    assert_eq!(next_id(&mut f.written_rx).await, UintN::from(1u64));
-    assert_eq!(next_id(&mut store_done_rx).await, UintN::from(1u64));
+    expect_stored(&mut f, &mut store_done_rx, 1, 1).await;
     assert_eq!(read_back(&f, 1).await, (0, vec![RECORD.to_vec(); 2]));
 
     // File 2: the flush takes the open page's single record.
     writer.flush().await.unwrap();
+    expect_stored(&mut f, &mut store_done_rx, 2, 2).await;
     assert_eq!(read_back(&f, 2).await, (2, vec![RECORD.to_vec()]));
     assert_eq!(
         f.store
@@ -343,6 +358,7 @@ async fn full_pages_flushes_and_close_each_land_one_store_file() {
     // File 3: the close takes what came after the flush, on the same page.
     f.pool.place(3, &RECORD).await.unwrap();
     assert!(writer.close().await);
+    expect_stored(&mut f, &mut store_done_rx, 3, 3).await;
     assert_eq!(read_back(&f, 3).await, (3, vec![RECORD.to_vec()]));
     assert!(f.pool.is_fully_durable());
     assert!(!f.pool.has_drainer());
@@ -497,7 +513,7 @@ impl SealedFileSink for MovingSink {
 async fn the_sink_can_move_the_first_file_and_the_writer_counts_on_from_it() {
     let mut f = fixture(4);
     let (_, wal_done_rx) = mpsc::unbounded_channel();
-    let _store_done_rx = f.store.start_writers(wal_done_rx).await;
+    let mut store_done_rx = f.store.start_writers(wal_done_rx).await;
     let sink = Arc::new(MovingSink {
         inner: f.store.local_sink(true),
         refusals: Default::default(),
@@ -508,8 +524,9 @@ async fn the_sink_can_move_the_first_file_and_the_writer_counts_on_from_it() {
     for i in 0..3u64 {
         f.pool.place(i, &RECORD).await.unwrap();
     }
-    assert_eq!(next_id(&mut f.written_rx).await, UintN::from(1u64));
+    expect_stored(&mut f, &mut store_done_rx, 10, 1).await;
     assert!(writer.close().await);
+    expect_stored(&mut f, &mut store_done_rx, 11, 2).await;
 
     // Sealed under the id it landed as: the read verifies the signature.
     assert_eq!(read_back(&f, 10).await, (0, vec![RECORD.to_vec(); 2]));
