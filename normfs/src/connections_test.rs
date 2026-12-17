@@ -487,22 +487,25 @@ async fn settled_measurement_is_reported_once_after_rate_limit_expires() {
 
 #[tokio::test]
 async fn tail_points_to_this_run_and_follow_replays_then_tracks_new_connections() {
-    timeout(Duration::from_secs(10), async {
-        let dir = tempfile::tempdir().unwrap();
-        let open = || NormFS::new(dir.path().to_owned(), NormFsSettings::default());
-        let fs = open().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let open = || NormFS::new(dir.path().to_owned(), NormFsSettings::default());
+    let fs = open().await.unwrap();
 
-        // Cross a one-byte queue ID boundary before restarting.
-        for _ in 0..129 {
-            fs.track_socket(Service::Http, None, None)
-                .await
-                .unwrap()
-                .finish(CloseReason::EndOfStream);
-        }
-        fs.close().await.unwrap();
-        drop(fs);
-        let fs = open().await.unwrap();
-        fs.start_connection_log().await.unwrap();
+    // Cross a one-byte queue ID boundary before restarting.
+    for _ in 0..129 {
+        fs.track_socket(Service::Http, None, None)
+            .await
+            .unwrap()
+            .finish(CloseReason::EndOfStream);
+    }
+    fs.close().await.unwrap();
+    drop(fs);
+    let fs = open().await.unwrap();
+    fs.start_connection_log().await.unwrap();
+
+    // Opening and closing a durable store can spend the whole deadline in
+    // file syncs. Time the tail read, replay and live updates together.
+    timeout(Duration::from_secs(10), async {
         let startup = tail(&fs).await;
         assert_eq!(startup.kind(), Kind::Started);
         assert_eq!(startup.active_count(), 0);
@@ -549,11 +552,10 @@ async fn tail_points_to_this_run_and_follow_replays_then_tracks_new_connections(
         assert_eq!(latest.kind(), Kind::Disconnected);
         assert_eq!(latest.active_count(), 0);
         assert_eq!(latest.startup_offset(), raw);
-        drop(rx);
-        fs.close().await.unwrap();
     })
     .await
     .expect("connection subscription stalled");
+    fs.close().await.unwrap();
 }
 
 #[test]
