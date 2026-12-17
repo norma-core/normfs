@@ -2,7 +2,7 @@
 
 /* response.rs mirrors these structs and asserts the same sizes. */
 typedef char normfs_response_sizes_ok[
-    sizeof(normfs_Id) == 24 && sizeof(normfs_SetupResponse) == 72 &&
+    sizeof(normfs_Id) == 24 && sizeof(normfs_SetupResponse) == 88 &&
     sizeof(normfs_MeshStatus) == 4 &&
     sizeof(normfs_PingRequest) == 24 && sizeof(normfs_PingResponse) == 32 &&
     sizeof(normfs_WriteResponse) == 40 && sizeof(normfs_ReadResponse) == 56 &&

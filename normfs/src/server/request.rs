@@ -34,6 +34,7 @@ struct CRequest {
     read_offset_id_raw: CSpan,
     read_offset_type: i64,
     read_limit: u64,
+    mesh_share: c_int,
     has_setup: c_int,
     has_ping: c_int,
     has_write: c_int,
@@ -42,7 +43,7 @@ struct CRequest {
     has_read_offset_id: c_int,
 }
 
-const _: () = assert!(std::mem::size_of::<CRequest>() == 152);
+const _: () = assert!(std::mem::size_of::<CRequest>() == 160);
 
 unsafe extern "C" {
     fn normfs_request_decode(
@@ -82,6 +83,7 @@ pub struct ClientRequest {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct SetupRequest {
     pub version: u64,
+    pub mesh_share: crate::proto::MeshShare,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -222,6 +224,7 @@ fn build(
 
     let setup = (req.has_setup != 0).then_some(SetupRequest {
         version: req.setup_version,
+        mesh_share: crate::proto::MeshShare::try_from(req.mesh_share).unwrap_or_default(),
     });
     let ping = (req.has_ping != 0).then_some(PingRequest {
         sequence: req.ping_sequence,

@@ -38,8 +38,7 @@ func NewMeshClient(ctx context.Context, endpoint *ncmesh.Endpoint, address strin
 	if err != nil {
 		return nil, fmt.Errorf("dial NormFS over Mesh: %w", err)
 	}
-	// Invites may carry a single-use secret. Retain the authenticated ID
-	// for reconnects and logs instead of the original URI.
+	// Only the authenticated ID is needed for reconnects and logs.
 	peer := conn.RemoteAddr().(ncmesh.Addr).ID
 	hints := slices.Clone(direct)
 	dial := func(ctx context.Context) (net.Conn, error) {

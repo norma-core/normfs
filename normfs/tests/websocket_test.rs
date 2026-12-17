@@ -117,7 +117,12 @@ async fn setup_reports_mesh_peer_id() {
     let dir = TempDir::new().unwrap();
     let fs = memory_fs(&dir, QueueSettings::default()).await;
     let mut stream = connect(serve(fs.clone()).await).await;
-    let request = Request::Setup { version: 1 }.encode().unwrap();
+    let request = Request::Setup {
+        version: 1,
+        mesh_share: Default::default(),
+    }
+    .encode()
+    .unwrap();
     stream.write_all(&frame(&request)).await.unwrap();
     let response = read_response(&mut stream).await;
     let setup = response.setup().unwrap();

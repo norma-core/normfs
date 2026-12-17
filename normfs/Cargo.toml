@@ -24,7 +24,7 @@ normfs-store = { version = "0.7.5", path = "../normfs-store" }
 normfs-cloud = { version = "0.7.5", path = "../normfs-cloud" }
 normfs-crypto = { version = "0.7.5", path = "../normfs-crypto" }
 normfs-fs = { version = "0.7.5", path = "../normfs-fs" }
-ncmesh = "0.0.6"
+ncmesh = "0.1.1"
 tokio = { workspace = true }
 bytes = { workspace = true }
 log = { workspace = true }

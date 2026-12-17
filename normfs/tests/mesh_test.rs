@@ -163,7 +163,6 @@ async fn exchange(relay: Option<SocketAddr>) {
     if relay.is_none() {
         cfg.root_seed_dir = Some(dir.path().to_owned());
     }
-    cfg.allowed_peer_ids.extend(allowed);
     let (host, events, peers, host_task) = MeshService::start_observed(cfg).await.unwrap();
     let (mux, _) = MeshStreamMux::new(host.clone(), events);
     let server = MeshServer::new(&mux, fs.clone(), MeshAccess::Only(allowed.to_vec()))
@@ -173,9 +172,12 @@ async fn exchange(relay: Option<SocketAddr>) {
     let serving = tokio::spawn(server.run());
 
     let id = host.local_node_id();
+    let public = MeshAddress::new(id);
+    assert!(client.connect_address(public).await.is_err());
+    let invite = host.private_address(false).await.unwrap();
     let address = match relay {
-        Some(addr) => MeshAddress::new(id).with_relays([addr]),
-        None => MeshAddress::new(id).with_direct_addrs([host.local_addr()]),
+        Some(addr) => invite.with_relays([addr]),
+        None => invite.with_direct_addrs([host.local_addr()]),
     };
     client.connect_address(address).await.unwrap();
     dialer.wait_peer_connected(id, TIMEOUT).await.unwrap();
@@ -190,12 +192,20 @@ async fn exchange(relay: Option<SocketAddr>) {
     let mut stream = dialer.connect(id, PORT_NORMFS).await.unwrap();
     // The relayed case uses a shared mux with its own seed.
     assert_eq!(id == fs.get_mesh_peer_id(), relay.is_none());
-    send(&mut stream, Request::Setup { version: 1 }).await;
+    send(
+        &mut stream,
+        Request::Setup {
+            version: 1,
+            mesh_share: normfs::proto::MeshShare::Invite,
+        },
+    )
+    .await;
     let response = recv(&mut stream).await;
     let setup = response.setup().unwrap();
     assert_eq!(setup.mesh_peer_id().as_ref(), stream.peer_id().as_bytes());
     assert_eq!(setup.instance_id_bytes(), fs.get_instance_id_bytes());
 
+    assert!(setup.mesh_invite().is_empty());
     assert_eq!(setup.mesh_status(), MeshStatus::Enabled);
     assert_eq!(fs.mesh_status(id), MeshStatus::Enabled);
     if id != fs.get_mesh_peer_id() {
@@ -311,6 +321,7 @@ async fn idle_mesh_peers_keep_the_last_path_and_their_own_close_code() {
         let host = MeshConfig::new(local).bind(fs.clone()).await.unwrap();
         let id = host.mux().handle().local_node_id();
         let addr = host.mux().handle().local_addr();
+        let invite = host.invite().clone();
         let (stop, done) = tokio::sync::oneshot::channel();
         let task =
             tokio::spawn(host.run_until(async { done.await.map_err(std::io::Error::other) }));
@@ -320,7 +331,7 @@ async fn idle_mesh_peers_keep_the_last_path_and_their_own_close_code() {
         let (reader, events, reader_task) = MeshService::start(cfg).await.unwrap();
         let (reader_mux, _) = MeshStreamMux::new(reader.clone(), events);
         reader
-            .connect_address(MeshAddress::new(id).with_direct_addrs([addr]))
+            .connect_address(invite.clone().with_direct_addrs([addr]))
             .await
             .unwrap();
         let mut stream = reader_mux.connect(id, PORT_NORMFS).await.unwrap();
@@ -333,7 +344,7 @@ async fn idle_mesh_peers_keep_the_last_path_and_their_own_close_code() {
             let (client, events, worker) = MeshService::start(cfg).await.unwrap();
             let (dialer, _) = MeshStreamMux::new(client.clone(), events);
             client
-                .connect_address(MeshAddress::new(id).with_direct_addrs([addr]))
+                .connect_address(invite.clone().with_direct_addrs([addr]))
                 .await
                 .unwrap();
             dialer.wait_peer_connected(id, TIMEOUT).await.unwrap();
@@ -438,6 +449,7 @@ async fn embedded_endpoint_allows_a_new_peer_then_restricts_it_on_restart() {
         let fs = common::memory_fs(&dir, QueueSettings::all_active()).await;
         let local = LOCAL.parse().unwrap();
         let mut previous = None;
+        let mut link = None;
         for restricted in [false, true] {
             let cfg = MeshServiceConfig::new(dir.path().join("client"), local);
             let (client, events, worker) = MeshService::start(cfg).await.unwrap();
@@ -451,7 +463,19 @@ async fn embedded_endpoint_allows_a_new_peer_then_restricts_it_on_restart() {
             let handle = host.mux().handle();
             let id = handle.local_node_id();
             assert_eq!(id, fs.get_mesh_peer_id());
-            let address = MeshAddress::new(id).with_direct_addrs([handle.local_addr()]);
+            let address = if restricted {
+                assert!(link.as_deref() == Some(host.invite().to_uri().as_str()));
+                MeshAddress::new(id)
+            } else {
+                let uri = host.invite().to_uri();
+                assert!(!uri.contains(['?', '#', '@']));
+                let address = MeshAddress::parse(&uri).unwrap();
+                assert_eq!(address.node_id, id);
+                assert!(address.invite.is_some());
+                link = Some(uri);
+                address
+            }
+            .with_direct_addrs([handle.local_addr()]);
             assert_ne!(host.relay_addr().unwrap().unwrap(), handle.local_addr());
             let (stop, done) = tokio::sync::oneshot::channel();
             let task =

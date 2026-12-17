@@ -33,7 +33,10 @@ pub(crate) fn requests() -> Vec<ClientRequest> {
     vec![
         ClientRequest::default(),
         ClientRequest {
-            setup: Some(SetupRequest { version: 1 }),
+            setup: Some(SetupRequest {
+                version: 1,
+                ..Default::default()
+            }),
             ..Default::default()
         },
         ClientRequest {
@@ -70,7 +73,10 @@ pub(crate) fn requests() -> Vec<ClientRequest> {
             ..Default::default()
         },
         ClientRequest {
-            setup: Some(SetupRequest { version: 2 }),
+            setup: Some(SetupRequest {
+                version: 2,
+                ..Default::default()
+            }),
             ping: Some(PingRequest::default()),
             write: Some(write(u64::MAX, "", 65)),
             read: Some(read(1 << 40, "x", 9, Some(vec![0; 16]))),
@@ -251,4 +257,13 @@ fn test_differs_from_protobuf() {
     // group 95 closed by an end for field 94: prost refuses it, gremlin skips it
     let crossed = [0xfb, 0x05, 0xf4, 0x05];
     assert_eq!(decode(&crossed), Ok(ClientRequest::default()));
+}
+
+#[test]
+fn unknown_mesh_share_choice_does_not_request_a_private_link() {
+    let request = decode(&[0x0a, 2, 0x10, 2]).unwrap();
+    assert_eq!(
+        request.setup.unwrap().mesh_share,
+        crate::proto::MeshShare::None
+    );
 }

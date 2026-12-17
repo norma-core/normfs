@@ -161,6 +161,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let args = Args::parse();
     let mesh_only = args.mesh.mesh_only;
+    let invite_file = args.mesh.mesh_invite_file.clone();
     let mesh = args.mesh.config()?;
 
     setup_ulimits()?;
@@ -277,7 +278,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let result = match mesh {
         Some(config) => match config.bind(normfs.clone()).await {
-            Ok(endpoint) => endpoint.run_until(until_stop).await,
+            Ok(endpoint) => {
+                let ready =
+                    invite_file.map(|path| mesh::write_invite(&path, &endpoint.invite().to_uri()));
+                endpoint
+                    .run_until(async {
+                        if let Some(result) = ready {
+                            result?;
+                            log::info!("Private Mesh invite file ready");
+                        }
+                        until_stop.await
+                    })
+                    .await
+            }
             Err(e) => Err(e),
         },
         None => until_stop.await,

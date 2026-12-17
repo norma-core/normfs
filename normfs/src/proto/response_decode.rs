@@ -16,6 +16,7 @@ struct CSetup {
     instance_id_bytes: CSpan,
     instance_id: CSpan,
     mesh_peer_id: CSpan,
+    mesh_invite: CSpan,
     mesh_status: c_int,
     present: c_int,
 }
@@ -62,11 +63,11 @@ struct CResponse {
     read: CRead,
 }
 
-const _: () = assert!(std::mem::size_of::<CSetup>() == 64);
+const _: () = assert!(std::mem::size_of::<CSetup>() == 80);
 const _: () = assert!(std::mem::size_of::<CPing>() == 40);
 const _: () = assert!(std::mem::size_of::<CWrite>() == 32);
 const _: () = assert!(std::mem::size_of::<CRead>() == 72);
-const _: () = assert!(std::mem::size_of::<CResponse>() == 208);
+const _: () = assert!(std::mem::size_of::<CResponse>() == 224);
 
 unsafe extern "C" {
     fn normfs_response_decode(
@@ -85,14 +86,13 @@ fn decode(buf: &[u8], resp: &mut CResponse, ids: &mut [CSpan]) -> c_int {
 
 /// A response as it arrived: the bytes, and where the decoder found each
 /// field in them. Entry data and ids are read out of those bytes, not copied.
-#[derive(Debug)]
 pub struct ServerResponse {
     buf: Bytes,
     c: CResponse,
     ids: Vec<CSpan>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct SetupResponse<'a> {
     buf: &'a Bytes,
     c: &'a CSetup,
@@ -105,18 +105,34 @@ pub struct PingResponse {
     pub request: Option<PingRequest>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct WriteResponse<'a> {
     buf: &'a Bytes,
     c: &'a CWrite,
     ids: &'a [CSpan],
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct ReadResponse<'a> {
     buf: &'a Bytes,
     c: &'a CRead,
 }
+
+// Even a view of a different submessage can share a frame with an invite.
+// Debug output contains only offsets and scalar fields.
+macro_rules! debug_fields {
+    ($ty:ty) => {
+        impl std::fmt::Debug for $ty {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.c.fmt(f)
+            }
+        }
+    };
+}
+debug_fields!(ServerResponse);
+debug_fields!(SetupResponse<'_>);
+debug_fields!(WriteResponse<'_>);
+debug_fields!(ReadResponse<'_>);
 
 impl ServerResponse {
     /// Strict where protobuf is lenient: see [`DecodeError::Repeated`].
@@ -136,6 +152,7 @@ impl ServerResponse {
         c.setup.instance_id_bytes.checked(&buf)?;
         c.setup.instance_id.checked_utf8(&buf)?;
         c.setup.mesh_peer_id.checked(&buf)?;
+        c.setup.mesh_invite.checked_utf8(&buf)?;
         for id in &ids {
             id.checked(&buf)?;
         }
@@ -195,6 +212,11 @@ impl<'a> SetupResponse<'a> {
     /// The server's raw ncmesh NodeId, empty if the server omitted it.
     pub fn mesh_peer_id(&self) -> Bytes {
         self.c.mesh_peer_id.bytes(self.buf)
+    }
+
+    /// Permanent private link. Never log or cache it as an ordinary address.
+    pub fn mesh_invite(&self) -> &'a str {
+        self.c.mesh_invite.str(self.buf)
     }
 
     /// The listener state is independent of the persistent identity.

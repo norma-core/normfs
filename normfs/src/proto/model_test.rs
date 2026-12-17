@@ -46,6 +46,7 @@ impl ClientRequest {
         if let Some(setup) = self.setup {
             add(Request::Setup {
                 version: setup.version,
+                mesh_share: setup.mesh_share,
             });
         }
         if let Some(ping) = self.ping {
@@ -116,6 +117,7 @@ pub(crate) struct SetupResponse {
     pub(crate) instance_id: String,
     pub(crate) mesh_peer_id: Bytes,
     pub(crate) mesh_status: super::MeshStatus,
+    pub(crate) mesh_invite: String,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -147,6 +149,7 @@ impl ServerResponse {
                 instance_id: &setup.instance_id,
                 mesh_peer_id: &setup.mesh_peer_id,
                 mesh_status: setup.mesh_status,
+                mesh_invite: &setup.mesh_invite,
             });
         }
         if let Some(ping) = self.ping {
@@ -193,6 +196,7 @@ impl ServerResponse {
                 instance_id: s.instance_id().to_string(),
                 mesh_peer_id: s.mesh_peer_id(),
                 mesh_status: s.mesh_status(),
+                mesh_invite: s.mesh_invite().to_owned(),
             }),
             ping: response.ping(),
             write: response.write().map(|w| WriteResponse {

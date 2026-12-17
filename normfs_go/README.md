@@ -61,7 +61,9 @@ The same endpoint can serve other ports, change relays and open additional
 clients. Each client owns one bidirectional stream on virtual port 1.
 
 Start the [Mesh-only server](../README.md#optional-ncmesh-transport) on
-`127.0.0.1:47621` and pass its printed node ID to this example.
+`127.0.0.1:47621`. Keep its permanent invite file private. The example
+uses that file on first connection. Reuse the same client state directory
+to reconnect using the short address returned by `MeshPeerID().Address()`.
 
 ```go
 package main
@@ -71,6 +73,7 @@ import (
     "log"
     "log/slog"
     "os"
+    "strings"
     "time"
 
     ncmesh "github.com/norma-core/ncmesh/src/shared/meshgo"
@@ -88,7 +91,11 @@ func main() {
     defer peer.Close()
     ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
     defer cancel()
-    client, err := normfs.NewMeshClient(ctx, peer, os.Args[1], slog.Default(), "127.0.0.1:47621")
+    invite, err := os.ReadFile("./private/invite")
+    if err != nil {
+        log.Fatal(err)
+    }
+    client, err := normfs.NewMeshClient(ctx, peer, strings.TrimSpace(string(invite)), slog.Default(), "127.0.0.1:47621")
     if err != nil {
         log.Fatal(err)
     }
@@ -102,7 +109,7 @@ func main() {
 
 For remote connections choose a reachable UDP listener or configure
 `Relays` or `TCPRelays` on the endpoint and the server. With a shared
-relay, omit the direct address and pass `ncmesh://<server-id>`.
+relay, omit the direct address. New peers still need the private invite.
 Set `RelayOnly` to suppress direct connections. A restricted server needs
 the client endpoint's `peer.ID().String()` in its allowlist.
 

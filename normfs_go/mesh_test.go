@@ -11,7 +11,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,13 +38,23 @@ func TestSetupPeer(t *testing.T) {
 	}
 }
 
-func runMeshServer(t *testing.T, ctx context.Context, allowed ncmesh.ID, relay bool) (ncmesh.ID, string) {
+func meshState(t *testing.T, seed byte) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".crypto_seed"), bytes.Repeat([]byte{seed}, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func runMeshServer(t *testing.T, ctx context.Context, dir string, allowed ncmesh.ID, relay bool) (ncmesh.ID, string, string) {
 	t.Helper()
 	bin := os.Getenv("NORMFS_SERVER")
 	if bin == "" {
 		t.Skip("set NORMFS_SERVER to the built normfs-server")
 	}
-	cmd := exec.CommandContext(ctx, bin, "--data-dir", t.TempDir(), "--mesh-only", "--mesh-listen", "127.0.0.1:0", "--mesh-allow-peer", allowed.String())
+	file := filepath.Join(t.TempDir(), "invite")
+	cmd := exec.CommandContext(ctx, bin, "--data-dir", dir, "--mesh-invite-file", file, "--mesh-only", "--mesh-listen", "127.0.0.1:0", "--mesh-allow-peer", allowed.String())
 	if relay {
 		cmd.Args = append(cmd.Args, "--mesh-self-relay", "127.0.0.1:0")
 	}
@@ -59,7 +71,8 @@ func runMeshServer(t *testing.T, ctx context.Context, allowed ncmesh.ID, relay b
 	scan := bufio.NewScanner(logs)
 	relayLine := regexp.MustCompile("Open mesh UDP relay listening on (127[.]0[.]0[.]1:[0-9]+)")
 	var relayAddr string
-	var last string
+	var last, direct string
+	var peer ncmesh.ID
 	for scan.Scan() {
 		last = scan.Text()
 		if m := relayLine.FindStringSubmatch(last); m != nil {
@@ -70,24 +83,41 @@ func runMeshServer(t *testing.T, ctx context.Context, allowed ncmesh.ID, relay b
 			if err != nil {
 				t.Fatal(err)
 			}
+			peer, direct = ncmesh.ID(id), m[2]
+		}
+		if strings.Contains(last, "Private Mesh invite file ready") {
 			go io.Copy(io.Discard, logs)
+			invite, err := os.ReadFile(file)
+			if err != nil || !bytes.HasPrefix(invite, []byte("ncmesh://")) || peer == (ncmesh.ID{}) {
+				t.Fatal("missing private Mesh invite or public identity")
+			}
+			uri := strings.TrimSpace(string(invite))
 			if relay {
 				if relayAddr == "" {
 					t.Fatal("missing relay listener")
 				}
-				return ncmesh.ID(id), relayAddr
+				return peer, relayAddr, uri
 			}
-			return ncmesh.ID(id), m[2]
+			return peer, direct, uri
 		}
 	}
 	t.Fatalf("no NormFS mesh listener: %s (%v)", last, scan.Err())
-	return ncmesh.ID{}, ""
+	return ncmesh.ID{}, "", ""
 }
 
 // There is no TCP listener. A reconnect that falls back to TCP cannot pass.
 func TestMeshServer(t *testing.T) {
-	t.Run("direct", func(t *testing.T) { exerciseMesh(t, false) })
-	t.Run("relay", func(t *testing.T) { exerciseMesh(t, true) })
+	// The lower ID initiates the handshake, even when it belongs to
+	// the listener. Swap the same seeds to exercise both roles on every run.
+	for _, path := range []struct {
+		name  string
+		relay bool
+	}{{"direct", false}, {"relay", true}} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Run("A-to-B", func(t *testing.T) { exerciseMesh(t, path.relay, 1, 2) })
+			t.Run("B-to-A", func(t *testing.T) { exerciseMesh(t, path.relay, 2, 1) })
+		})
+	}
 }
 
 func replayConnections(t *testing.T, c MeshClient, peer ncmesh.ID) map[string]*connections.EventReader {
@@ -212,15 +242,15 @@ func checkConnectionLog(t *testing.T, c MeshClient, peer ncmesh.ID, relay bool) 
 	}
 }
 
-func exerciseMesh(t *testing.T, relay bool) {
+func exerciseMesh(t *testing.T, relay bool, caller, server byte) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	ep, err := ncmesh.Open(ncmesh.Config{RelayOnly: relay, Listen: "127.0.0.1:0", StateDir: t.TempDir()})
+	ep, err := ncmesh.Open(ncmesh.Config{RelayOnly: relay, Listen: "127.0.0.1:0", StateDir: meshState(t, caller)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ep.Close()
-	id, udp := runMeshServer(t, ctx, ep.ID(), relay)
+	id, udp, invite := runMeshServer(t, ctx, meshState(t, server), ep.ID(), relay)
 	hints := []string{udp}
 	expected := ncmesh.Direct
 	if relay {
@@ -231,7 +261,11 @@ func exerciseMesh(t *testing.T, relay bool) {
 		expected = ncmesh.Relayed
 	}
 	setup, stop := context.WithTimeout(ctx, 10*time.Second)
-	c, err := NewMeshClient(setup, ep, id.Address(), slog.New(slog.DiscardHandler), hints...)
+	if c, err := NewMeshClient(setup, ep, id.Address(), slog.New(slog.DiscardHandler), hints...); err == nil {
+		c.Close()
+		t.Fatal("new peer paired with only a public ID")
+	}
+	c, err := NewMeshClient(setup, ep, invite, slog.New(slog.DiscardHandler), hints...)
 	stop()
 	if err != nil {
 		t.Fatal(err)

@@ -41,7 +41,10 @@ async fn setup_reports_both_identities_without_a_mesh_listener() {
     let fs = memory_fs(&dir, QueueSettings::default()).await;
     let mut stream = connect(fs.clone()).await;
     stream
-        .write_all(&message(&Request::Setup { version: 1 }))
+        .write_all(&message(&Request::Setup {
+            version: 1,
+            mesh_share: Default::default(),
+        }))
         .await
         .unwrap();
     let response = read_response(&mut stream).await;
@@ -68,7 +71,10 @@ async fn tcp_setup_tracks_a_mesh_listener_without_changing_the_server_id() {
     let peer = fs.get_mesh_peer_id();
     let cfg = MeshConfig::new("127.0.0.1:0".parse().unwrap());
     let endpoint = cfg.bind(fs.clone()).await.unwrap();
-    let message = message(&Request::Setup { version: 1 });
+    let message = message(&Request::Setup {
+        version: 1,
+        mesh_share: Default::default(),
+    });
     stream.write_all(&message).await.unwrap();
     let reply = read_response(&mut stream).await;
     let setup = reply.setup().unwrap();

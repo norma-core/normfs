@@ -107,6 +107,15 @@ macro_rules! wire_enum {
     };
 }
 
+/// Private pairing information must be requested separately from ordinary setup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(i32)]
+pub enum MeshShare {
+    None = 0,
+    Invite = 1,
+}
+wire_enum!(MeshShare { None, Invite });
+
 /// Whether the server is listening on the reported Mesh identity at setup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]

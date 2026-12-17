@@ -325,11 +325,14 @@ async fn queued_reconnect_keeps_each_sessions_own_endpoint_and_close_code() {
             let id = peer.local_node_id();
             endpoints.push((id, peer.local_addr().to_string()));
             let (mux, _) = MeshStreamMux::new(peer.clone(), rx);
-            peer.connect_address(
-                MeshAddress::new(target).with_direct_addrs([station.local_addr()]),
-            )
-            .await
-            .unwrap();
+            let address = if endpoints.len() == 1 {
+                host.invite().clone()
+            } else {
+                MeshAddress::new(target)
+            };
+            peer.connect_address(address.with_direct_addrs([station.local_addr()]))
+                .await
+                .unwrap();
             mux.wait_peer_connected(target, Duration::from_secs(5))
                 .await
                 .unwrap();
