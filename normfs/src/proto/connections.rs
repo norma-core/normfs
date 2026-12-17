@@ -1,7 +1,7 @@
 //! Borrowing reader for records of `normfs/connections`.
 
 use super::ffi::{wire_status, CBytes, CSpan};
-use super::{DecodeError, EncodeError};
+use super::{DecodeError, EncodeError, Stamp};
 use crate::connections::ConnectionInfo;
 use bytes::Bytes;
 use std::os::raw::c_int;
@@ -121,9 +121,11 @@ struct CPath {
 
 #[repr(C)]
 struct CEvent {
+    monotonic_stamp_ns: u64,
+    local_stamp_ns: u64,
+    app_start_id: u64,
     kind: c_int,
     connection_id: CBytes,
-    local_stamp_ns: u64,
     duration_ns: u64,
     service: c_int,
     stream_id: u64,
@@ -133,16 +135,18 @@ struct CEvent {
     close_reason: c_int,
     peer_code: u32,
     active_count: u32,
-    startup_id: CBytes,
+    startup_offset: CBytes,
     size: usize,
 }
 
 #[derive(Default, Debug)]
 #[repr(C)]
 struct Decoded {
+    monotonic_stamp_ns: u64,
+    local_stamp_ns: u64,
+    app_start_id: u64,
     kind: i64,
     connection_id: CSpan,
-    local_stamp_ns: u64,
     duration_ns: u64,
     service: i64,
     transport: i64,
@@ -160,13 +164,13 @@ struct Decoded {
     close_reason: i64,
     peer_code: u32,
     active_count: u32,
-    startup_id: CSpan,
+    startup_offset: CSpan,
 }
 
 const _: () = assert!(
-    size_of::<CEvent>() == 120
+    size_of::<CEvent>() == 136
         && size_of::<CPath>() == 104
-        && size_of::<Decoded>() == 216
+        && size_of::<Decoded>() == 232
         && size_of::<CMeasurement>() == 32
 );
 
@@ -179,11 +183,11 @@ unsafe extern "C" {
 pub(crate) fn encode(
     info: &ConnectionInfo,
     kind: Kind,
-    stamp: u64,
+    stamp: normfs_time::Stamp,
     close: CloseReason,
     code: u8,
     active_count: u32,
-    startup_id: &[u8],
+    startup_offset: &[u8],
 ) -> Result<Bytes, EncodeError> {
     let path = &info.path;
     let local = path.local.map(|addr| addr.to_string()).unwrap_or_default();
@@ -221,9 +225,11 @@ pub(crate) fn encode(
         size: 0,
     };
     let m = CEvent {
+        monotonic_stamp_ns: stamp.monotonic_stamp_ns,
+        local_stamp_ns: stamp.local_stamp_ns,
+        app_start_id: stamp.app_start_id,
         kind: kind as c_int,
         connection_id: CBytes::of(&info.id),
-        local_stamp_ns: stamp,
         duration_ns: info.duration_ns,
         service: info.service as c_int,
         stream_id: info.stream_id.unwrap_or_default(),
@@ -233,17 +239,22 @@ pub(crate) fn encode(
         close_reason: close as c_int,
         peer_code: u32::from(code),
         active_count,
-        startup_id: CBytes::of(startup_id),
+        startup_offset: CBytes::of(startup_offset),
         size: 0,
     };
     serialize(m)
 }
 
-pub(crate) fn started(stamp: u64, startup_id: &[u8]) -> Result<Bytes, EncodeError> {
+pub(crate) fn started(
+    stamp: normfs_time::Stamp,
+    startup_offset: &[u8],
+) -> Result<Bytes, EncodeError> {
     serialize(CEvent {
+        monotonic_stamp_ns: stamp.monotonic_stamp_ns,
+        local_stamp_ns: stamp.local_stamp_ns,
+        app_start_id: stamp.app_start_id,
         kind: Kind::Started as c_int,
         connection_id: CBytes::of(&[]),
-        local_stamp_ns: stamp,
         duration_ns: 0,
         service: Service::Unspecified as c_int,
         stream_id: 0,
@@ -253,7 +264,7 @@ pub(crate) fn started(stamp: u64, startup_id: &[u8]) -> Result<Bytes, EncodeErro
         close_reason: CloseReason::Unspecified as c_int,
         peer_code: 0,
         active_count: 0,
-        startup_id: CBytes::of(startup_id),
+        startup_offset: CBytes::of(startup_offset),
         size: 0,
     })
 }
@@ -285,7 +296,7 @@ impl Event {
         // SAFETY: buf and c are separate and live, and C writes only c.
         wire_status(unsafe { normfs_connection_decode(buf.as_ptr(), buf.len(), &mut c) })?;
         c.connection_id.checked(&buf)?;
-        c.startup_id.checked(&buf)?;
+        c.startup_offset.checked(&buf)?;
         c.peer_id.checked(&buf)?;
         c.local_id.checked(&buf)?;
         c.via.checked(&buf)?;
@@ -316,15 +327,28 @@ impl Event {
     pub fn active_count(&self) -> u32 {
         self.c.active_count
     }
-    /// Absolute ID of this run's startup entry, in the same format as a read offset.
-    pub fn startup_id(&self) -> &[u8] {
-        self.c.startup_id.slice(&self.buf)
+    /// Absolute read offset of this run's CK_STARTED, including the marker itself.
+    pub fn startup_offset(&self) -> &[u8] {
+        self.c.startup_offset.slice(&self.buf)
     }
     pub fn connection_id(&self) -> &[u8] {
         self.c.connection_id.slice(&self.buf)
     }
+    pub fn stamp(&self) -> Stamp {
+        Stamp {
+            monotonic_stamp_ns: self.c.monotonic_stamp_ns,
+            local_stamp_ns: self.c.local_stamp_ns,
+            app_start_id: self.c.app_start_id,
+        }
+    }
+    pub fn monotonic_stamp_ns(&self) -> u64 {
+        self.c.monotonic_stamp_ns
+    }
     pub fn local_stamp_ns(&self) -> u64 {
         self.c.local_stamp_ns
+    }
+    pub fn app_start_id(&self) -> u64 {
+        self.c.app_start_id
     }
     pub fn duration_ns(&self) -> u64 {
         self.c.duration_ns

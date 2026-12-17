@@ -347,6 +347,7 @@ type Writers = Mutex<HashMap<QueueId, mpsc::UnboundedSender<WriteJob>>>;
 pub struct CommandProcessor {
     normfs: Arc<NormFS>,
     mesh_peer_id: ncmesh::NodeId,
+    mesh_invite: Option<ncmesh::MeshAddress>,
     in_flight: Arc<Semaphore>,
     follows: Arc<Semaphore>,
     writers: Arc<Writers>,
@@ -358,10 +359,17 @@ impl CommandProcessor {
         Self::with_mesh_peer_id(normfs, peer_id)
     }
 
+    #[cfg(feature = "websocket")]
+    pub(super) fn with_mesh_invite(mut self, invite: Option<ncmesh::MeshAddress>) -> Self {
+        self.mesh_invite = invite.filter(|a| a.node_id == self.mesh_peer_id && a.invite.is_some());
+        self
+    }
+
     pub(super) fn with_mesh_peer_id(normfs: Arc<NormFS>, mesh_peer_id: ncmesh::NodeId) -> Self {
         CommandProcessor {
             normfs,
             mesh_peer_id,
+            mesh_invite: None,
             in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             follows: Arc::new(Semaphore::new(MAX_FOLLOWS)),
             writers: Arc::new(Mutex::new(HashMap::new())),
@@ -518,12 +526,22 @@ impl CommandProcessor {
         );
 
         let instance_id_bytes = self.normfs.get_instance_id_bytes();
+        let mesh_status = self.normfs.mesh_status(self.mesh_peer_id);
+        let invite = self
+            .mesh_invite
+            .as_ref()
+            .filter(|_| {
+                request.mesh_share == crate::proto::MeshShare::Invite
+                    && mesh_status == crate::proto::MeshStatus::Enabled
+            })
+            .map(ncmesh::MeshAddress::to_uri);
         let response = Response::Setup {
             version: request.version,
             instance_id_bytes: &instance_id_bytes,
             instance_id: self.normfs.get_instance_id(),
             mesh_peer_id: self.mesh_peer_id.as_bytes(),
-            mesh_status: self.normfs.mesh_status(self.mesh_peer_id),
+            mesh_status,
+            mesh_invite: invite.as_deref().unwrap_or_default(),
         };
 
         let _ = sender.send_response(response).await;

@@ -2,7 +2,8 @@
 
 /* proto/request_encode.rs mirrors these structs and asserts the same sizes. */
 typedef char normfs_request_encode_sizes_ok[
-    sizeof(normfs_SetupRequest) == 16 && sizeof(normfs_PingRequest) == 24 &&
+    sizeof(normfs_SetupRequest) == 24 && sizeof(normfs_MeshShare) == 4 &&
+    sizeof(normfs_PingRequest) == 24 &&
     sizeof(normfs_WriteRequest) == 48 && sizeof(normfs_Id) == 24 &&
     sizeof(normfs_Offset) == 24 && sizeof(normfs_ReadRequest) == 72 &&
     sizeof(normfs_ClientRequest) == 40 && sizeof(normfs_Encoding) == 4 ? 1 : -1];

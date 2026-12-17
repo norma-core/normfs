@@ -2,6 +2,7 @@ use super::{MeshAccess, MeshRelay, MeshServer};
 use crate::NormFS;
 use ncmesh::service::{MeshService, MeshServiceConfig};
 use ncmesh::stream::MeshStreamMux;
+use ncmesh::MeshAddress;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -38,10 +39,9 @@ impl MeshConfig {
         let listen = self.listen;
         let mut config = MeshServiceConfig::new(fs.path.join(".mesh"), listen);
         config.root_seed_dir = Some(fs.path.clone());
-        match &self.access {
-            MeshAccess::All => config.open_peers = true,
-            MeshAccess::Only(ids) => config.allowed_peer_ids.clone_from(ids),
-        }
+        // ncmesh assigns the first handshake to the lower ID, which can be
+        // the listening server even when the remote application called Dial.
+        config.auto_connect = true;
         config.set_relays(&self.relays, &self.tcp_relays)?;
 
         let relay = if let Some(addr) = self.self_relay {
@@ -70,6 +70,14 @@ impl MeshConfig {
         };
 
         let (handle, events, peers, worker) = MeshService::start_observed(config).await?;
+        let invite = match handle.private_address(false).await {
+            Ok(invite) => invite,
+            Err(error) => {
+                handle.shutdown().await;
+                worker.await.map_err(io::Error::other)?;
+                return Err(io::Error::other(error));
+            }
+        };
         let (mux, _) = MeshStreamMux::new(handle, events);
         let server = MeshServer::new(&mux, fs, self.access)
             .await?
@@ -80,6 +88,7 @@ impl MeshConfig {
             mux.handle().local_addr()
         );
         Ok(MeshEndpoint {
+            invite,
             mux,
             server,
             relay,
@@ -90,6 +99,7 @@ impl MeshConfig {
 
 /// A dedicated endpoint. For an existing mux, use MeshServer::new instead.
 pub struct MeshEndpoint {
+    invite: MeshAddress,
     mux: MeshStreamMux,
     server: MeshServer,
     relay: Option<MeshRelay>,
@@ -97,6 +107,12 @@ pub struct MeshEndpoint {
 }
 
 impl MeshEndpoint {
+    /// Permanent pairing link for this identity, without network hints.
+    /// Share invite().to_uri() privately. A saved peer can reconnect by ID.
+    pub fn invite(&self) -> &MeshAddress {
+        &self.invite
+    }
+
     pub fn mux(&self) -> &MeshStreamMux {
         &self.mux
     }
@@ -112,6 +128,7 @@ impl MeshEndpoint {
     /// When the host stops, shut down all services sharing this endpoint.
     pub async fn run_until(self, stop: impl Future<Output = io::Result<()>>) -> io::Result<()> {
         let Self {
+            invite: _,
             mux,
             server,
             relay,

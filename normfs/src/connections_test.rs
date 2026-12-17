@@ -76,7 +76,7 @@ async fn tcp_records_survive_restart_and_clients_cannot_forge_or_close_the_queue
     let opened = events(&fs, 3).await;
     assert_eq!(opened[0].kind(), Kind::Started);
     assert_eq!(opened[0].active_count(), 0);
-    assert!(opened.iter().all(|e| e.startup_id() == [0]));
+    assert!(opened.iter().all(|e| e.startup_offset() == [0]));
     assert!(opened[0].connection_id().is_empty());
     assert_eq!(opened[0].service(), Service::Unspecified);
     assert!(opened[0].local_stamp_ns() > 0);
@@ -119,7 +119,9 @@ async fn tcp_records_survive_restart_and_clients_cannot_forge_or_close_the_queue
     let records = events(&fs, 6).await;
     assert_eq!(records[5].kind(), Kind::Started);
     assert_eq!(records[5].active_count(), 0);
-    assert_eq!(records[5].startup_id(), [5]);
+    assert_eq!(records[5].startup_offset(), [5]);
+    assert_eq!(records[0].app_start_id(), records[5].app_start_id());
+    assert_ne!(records[0].startup_offset(), records[5].startup_offset());
     for row in &opened[1..] {
         let changes = records
             .iter()
@@ -130,7 +132,11 @@ async fn tcp_records_survive_restart_and_clients_cannot_forge_or_close_the_queue
         assert_eq!(changes[1].kind(), Kind::Disconnected);
         assert_eq!(changes[1].close_reason(), CloseReason::EndOfStream);
         assert_eq!(changes[0].duration_ns(), 0);
-        assert_eq!(changes[0].local_stamp_ns(), row.local_stamp_ns());
+        assert_eq!(changes[0].stamp(), row.stamp());
+        assert_eq!(
+            changes[1].duration_ns(),
+            changes[1].monotonic_stamp_ns() - row.monotonic_stamp_ns()
+        );
         for event in changes {
             assert_eq!(event.service(), Service::NormFs);
             assert_eq!(event.transport(), Transport::Tcp);
@@ -257,12 +263,17 @@ async fn mesh_web_upgrade_migration_and_shutdown_share_an_id_and_the_last_path()
             Kind::Disconnected
         ]
     );
+    for event in &log {
+        assert_eq!(event.app_start_id(), normfs_time::app_start_id());
+        assert!(event.local_stamp_ns() > 0);
+        assert!(event.monotonic_stamp_ns() >= log[0].monotonic_stamp_ns());
+    }
     let log = &log[1..];
     assert_eq!(log[0].transport(), Transport::DirectUdp);
     assert_eq!(log[0].service(), Service::Http);
     assert_eq!(log[1].service(), Service::WebSocket);
     for entry in log {
-        assert_eq!(entry.startup_id(), [0]);
+        assert_eq!(entry.startup_offset(), [0]);
         assert_eq!(entry.connection_id(), row.connection_id());
         assert_eq!(entry.local_id(), fs.get_mesh_peer_id().as_bytes());
         assert_eq!(entry.peer_id(), peer.as_bytes());
@@ -314,11 +325,14 @@ async fn queued_reconnect_keeps_each_sessions_own_endpoint_and_close_code() {
             let id = peer.local_node_id();
             endpoints.push((id, peer.local_addr().to_string()));
             let (mux, _) = MeshStreamMux::new(peer.clone(), rx);
-            peer.connect_address(
-                MeshAddress::new(target).with_direct_addrs([station.local_addr()]),
-            )
-            .await
-            .unwrap();
+            let address = if endpoints.len() == 1 {
+                host.invite().clone()
+            } else {
+                MeshAddress::new(target)
+            };
+            peer.connect_address(address.with_direct_addrs([station.local_addr()]))
+                .await
+                .unwrap();
             mux.wait_peer_connected(target, Duration::from_secs(5))
                 .await
                 .unwrap();
@@ -448,6 +462,8 @@ async fn settled_measurement_is_reported_once_after_rate_limit_expires() {
     let mut stamp = normfs_time::Stamp::now();
     fs.report_measurements(stamp).unwrap();
     stamp.monotonic_stamp_ns += 60_000_000_000;
+    stamp.local_stamp_ns -= 1_000_000_000;
+    let observed = stamp;
     fs.report_measurements(stamp).unwrap();
     stamp.monotonic_stamp_ns += 60_000_000_000;
     fs.report_measurements(stamp).unwrap();
@@ -455,7 +471,13 @@ async fn settled_measurement_is_reported_once_after_rate_limit_expires() {
     let log = events(&fs, 4).await;
     assert_eq!(log[1].rtt_ms(), Some(12));
     assert_eq!(log[2].kind(), Kind::Status);
-    assert!(log[2].duration_ns() >= 60_000_000_000);
+    assert_eq!(log[2].local_stamp_ns(), observed.local_stamp_ns);
+    assert_eq!(log[2].monotonic_stamp_ns(), observed.monotonic_stamp_ns);
+    assert_eq!(log[2].app_start_id(), observed.app_start_id);
+    assert_eq!(
+        log[2].duration_ns(),
+        observed.monotonic_stamp_ns - log[1].monotonic_stamp_ns()
+    );
     assert_eq!(log[2].rtt_ms(), Some(27));
     assert_eq!(log[3].kind(), Kind::Disconnected);
     fs.close().await.unwrap();
@@ -482,13 +504,13 @@ async fn tail_points_to_this_run_and_follow_replays_then_tracks_new_connections(
         let startup = tail(&fs).await;
         assert_eq!(startup.kind(), Kind::Started);
         assert_eq!(startup.active_count(), 0);
-        assert_eq!(startup.startup_id(), [3, 1]);
+        assert_eq!(startup.startup_offset(), [3, 1]);
 
         let a = fs.track_socket(Service::NormFs, None, None).await.unwrap();
         let latest = tail(&fs).await;
         assert_eq!(latest.active_count(), 1);
-        assert_eq!(latest.startup_id(), startup.startup_id());
-        let raw = latest.startup_id();
+        assert_eq!(latest.startup_offset(), startup.startup_offset());
+        let raw = latest.startup_offset();
         let start = UintN::read_value_from_slice(raw, raw.len()).unwrap();
 
         // A second socket arrives between reading the tail and subscribing.
@@ -519,12 +541,12 @@ async fn tail_points_to_this_run_and_follow_replays_then_tracks_new_connections(
             let event = Event::decode(entry.data).unwrap();
             assert_eq!(event.kind(), kind);
             assert_eq!(event.active_count(), active);
-            assert_eq!(event.startup_id(), raw);
+            assert_eq!(event.startup_offset(), raw);
         }
         let latest = tail(&fs).await;
         assert_eq!(latest.kind(), Kind::Disconnected);
         assert_eq!(latest.active_count(), 0);
-        assert_eq!(latest.startup_id(), raw);
+        assert_eq!(latest.startup_offset(), raw);
         drop(rx);
         fs.close().await.unwrap();
     })
@@ -533,14 +555,32 @@ async fn tail_points_to_this_run_and_follow_replays_then_tracks_new_connections(
 }
 
 #[test]
+fn startup_keeps_the_station_stamp_separate_from_the_queue_offset() {
+    let stamp = normfs_time::Stamp {
+        monotonic_stamp_ns: 130,
+        local_stamp_ns: 42,
+        app_start_id: 17,
+    };
+    let data = crate::proto::connections::started(stamp, &[3, 1]).unwrap();
+    // Decode the same prefix as a Station record, independent of the event reader.
+    assert_eq!(&data[..7], &[8, 130, 1, 16, 42, 24, 17]);
+    let event = Event::decode(data).unwrap();
+    assert_eq!(event.kind(), Kind::Started);
+    assert_eq!(event.monotonic_stamp_ns(), stamp.monotonic_stamp_ns);
+    assert_eq!(event.local_stamp_ns(), stamp.local_stamp_ns);
+    assert_eq!(event.app_start_id(), stamp.app_start_id);
+    assert_eq!(event.startup_offset(), [3, 1]);
+}
+
+#[test]
 fn malformed_connection_records_are_errors() {
     for data in [
-        &[0x12, 2, 42][..],
-        &[0x6a, 2, 42],
-        &[0x42, 3, 0x12, 1, 255],
-        &[0x42, 3, 0x1a, 1, 255],
-        &[0x42, 0, 0x42, 0],
-        &[0x4a, 0, 0x4a, 0],
+        &[0x5a, 2, 42][..],
+        &[0xaa, 1, 2, 42],
+        &[0x82, 1, 3, 0x12, 1, 255],
+        &[0x82, 1, 3, 0x1a, 1, 255],
+        &[0x82, 1, 0, 0x82, 1, 0],
+        &[0x8a, 1, 0, 0x8a, 1, 0],
     ] {
         assert!(Event::decode(Bytes::copy_from_slice(data)).is_err());
     }

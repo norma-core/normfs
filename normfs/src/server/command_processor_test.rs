@@ -320,3 +320,73 @@ fn an_ended_read_reports_its_last_blocking_compression() {
         assert!(line.contains(" compress="), "{line}");
     });
 }
+
+#[cfg(feature = "websocket")]
+#[tokio::test]
+async fn setup_only_shares_the_active_hosts_invite_on_explicit_viewer_request() {
+    use crate::proto::{ClientRequest, MeshShare, Request, ServerResponse};
+    use crate::server::{mesh::MeshConfig, websocket::WebSocketResponseSender, CommandProcessor};
+    use crate::{NormFS, NormFsSettings};
+
+    async fn setup(processor: &CommandProcessor, share: MeshShare) -> ServerResponse {
+        let request = Request::Setup {
+            version: 1,
+            mesh_share: share,
+        }
+        .encode()
+        .unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        let sender = Arc::new(WebSocketResponseSender::new("viewer".into(), tx));
+        processor
+            .handle_request(ClientRequest::decode(request.into()).unwrap(), sender)
+            .await;
+        ServerResponse::decode(rx.recv().await.unwrap().unwrap().into()).unwrap()
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let fs = Arc::new(
+        NormFS::new(dir.path().to_owned(), NormFsSettings::default())
+            .await
+            .unwrap(),
+    );
+    let host = MeshConfig::new("127.0.0.1:0".parse().unwrap())
+        .bind(fs.clone())
+        .await
+        .unwrap();
+    let ordinary = CommandProcessor::new(fs.clone());
+    let viewer = ordinary
+        .clone()
+        .with_mesh_invite(Some(host.invite().clone()));
+    let mut other = host.invite().clone();
+    other.node_id = ncmesh::NodeId([7; 48]);
+    let mismatched = ordinary.clone().with_mesh_invite(Some(other));
+
+    for p in [&ordinary, &mismatched] {
+        assert!(setup(p, MeshShare::Invite)
+            .await
+            .setup()
+            .unwrap()
+            .mesh_invite()
+            .is_empty());
+    }
+    for _ in 0..2 {
+        assert!(setup(&viewer, MeshShare::None)
+            .await
+            .setup()
+            .unwrap()
+            .mesh_invite()
+            .is_empty());
+        let reply = setup(&viewer, MeshShare::Invite).await;
+        let shared = reply.setup().unwrap();
+        assert!(shared.mesh_invite() == host.invite().to_uri());
+        assert!(!format!("{reply:?} {shared:?}").contains("ncmesh://"));
+    }
+    host.run_until(async { Ok(()) }).await.unwrap();
+    assert!(setup(&viewer, MeshShare::Invite)
+        .await
+        .setup()
+        .unwrap()
+        .mesh_invite()
+        .is_empty());
+    fs.close().await.unwrap();
+}

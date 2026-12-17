@@ -14,8 +14,8 @@ contracts: with ten optional parts in one function the provers do not settle
 its postcondition in their time limit. The same test and
 `normfs/src/proto/event_test.rs`, which decodes what prost wrote, check it.
 
-With `SetupResponse.mesh_peer_id` and `mesh_status`, the generator rates `ServerResponse` at
-weight 22 and cost 462. The defaults (21 and 420) silently omit its encoder
+With the Mesh setup fields, the generator rates `ServerResponse` at
+weight 23 and cost 506. The defaults (21 and 420) silently omit its encoder
 contracts. Build the generator from a temporary copy of the pinned commit
 with those two limits raised. From the NormFS root, with `GREMLIN_C` pointing
 to a gremlin.c checkout, regenerate both headers together so their logic
@@ -24,7 +24,7 @@ names stay apart.
 ```sh
 tmp=$(mktemp -d)
 git -C "$GREMLIN_C" archive 882ff43 | tar -x -C "$tmp"
-sed -i.bak -e '/^#define WEIGHT_MAX/s/21$/22/' -e '/^#define COST_MAX/s/420$/462/' \
+sed -i.bak -e '/^#define WEIGHT_MAX/s/21$/23/' -e '/^#define COST_MAX/s/420$/506/' \
     "$tmp/gremlinc/src/emit_encode_spec.c"
 cmake -S "$tmp" -B "$tmp/build"
 cmake --build "$tmp/build" --target gremlinc-gen
@@ -37,7 +37,10 @@ cmake --build "$tmp/build" --target gremlinc-gen
 The `verify-connection` and `verify-connection-size` targets check the
 connection reader, writer, encoded length and C entry points used by Rust. The schema keeps the path
 and the optional probe measurement in this file so that the generated
-encoder has contracts for both.
+encoder has contracts for both. The first three fields of `Event`
+match `normfs.Stamp` in name, type and number. Declaring them directly
+preserves the write-side contracts and lets a Station timestamp reader
+decode a record without knowing the connection fields.
 
 Two of the proofs over these headers run on a workstation, not in CI:
 `verify-request-encode` and `verify-response-decode`.

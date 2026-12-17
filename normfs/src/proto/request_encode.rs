@@ -15,6 +15,7 @@ const NORMFS_REQUEST_ENCODE_ERR_BAD_LENGTH: c_int = 1;
 #[repr(C)]
 struct CSetupRequest {
     version: u64,
+    mesh_share: c_int,
     size: usize,
 }
 
@@ -62,7 +63,7 @@ struct CClientRequest {
     size: usize,
 }
 
-const _: () = assert!(std::mem::size_of::<CSetupRequest>() == 16);
+const _: () = assert!(std::mem::size_of::<CSetupRequest>() == 24);
 const _: () = assert!(std::mem::size_of::<CPingRequest>() == 24);
 const _: () = assert!(std::mem::size_of::<CWriteRequest>() == 48);
 const _: () = assert!(std::mem::size_of::<COffset>() == 24);
@@ -80,6 +81,7 @@ unsafe extern "C" {
 pub enum Request<'a> {
     Setup {
         version: u64,
+        mesh_share: super::MeshShare,
     },
     Ping {
         sequence: u64,
@@ -111,7 +113,16 @@ impl Request<'_> {
         let mut c_packets: Vec<CBytes>;
         let mut c_encodings: Vec<u32>;
         match *self {
-            Request::Setup { version } => setup = Some(CSetupRequest { version, size: 0 }),
+            Request::Setup {
+                version,
+                mesh_share,
+            } => {
+                setup = Some(CSetupRequest {
+                    version,
+                    mesh_share: mesh_share.into(),
+                    size: 0,
+                });
+            }
             Request::Ping {
                 sequence,
                 client_timestamp_ns,

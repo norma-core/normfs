@@ -23,6 +23,24 @@ func (e OffsetType) String() string {
 	}
 }
 
+type MeshShare int32
+
+const (
+	MeshShare_MSH_NONE   MeshShare = 0
+	MeshShare_MSH_INVITE MeshShare = 1
+)
+
+func (e MeshShare) String() string {
+	switch e {
+	case MeshShare_MSH_NONE:
+		return "MSH_NONE"
+	case MeshShare_MSH_INVITE:
+		return "MSH_INVITE"
+	default:
+		return ""
+	}
+}
+
 type MeshStatus int32
 
 const (
@@ -1336,17 +1354,21 @@ func (s *Offset) XXX_PbContentSize() int {
 }
 
 const (
-	wireSetupRequest_Version gremlin.ProtoWireNumber = 1
+	wireSetupRequest_Version   gremlin.ProtoWireNumber = 1
+	wireSetupRequest_MeshShare gremlin.ProtoWireNumber = 2
 )
 
 type SetupRequestReader struct {
 	buf *gremlin.Reader
 
-	dataVersion uint64
+	dataVersion   uint64
+	dataMeshShare MeshShare
 
-	offsetVersion int
+	offsetVersion   int
+	offsetMeshShare int
 
-	parsedVersion bool
+	parsedVersion   bool
+	parsedMeshShare bool
 }
 
 func NewSetupRequestReader() *SetupRequestReader {
@@ -1376,6 +1398,30 @@ func (m *SetupRequestReader) readVersion() uint64 {
 	return entry
 }
 
+func (m *SetupRequestReader) GetMeshShare() MeshShare {
+	if m == nil {
+		return 0
+	}
+	return m.readMeshShare()
+}
+
+func (m *SetupRequestReader) readMeshShare() MeshShare {
+	if m.parsedMeshShare {
+		return m.dataMeshShare
+	}
+	wOffset := m.offsetMeshShare
+
+	var entry MeshShare
+	if wOffset > 0 {
+		rawEntry := m.buf.ReadInt32(wOffset)
+		entry = MeshShare(rawEntry)
+	}
+
+	m.dataMeshShare = entry
+	m.parsedMeshShare = true
+	return entry
+}
+
 func (m *SetupRequestReader) Unmarshal(data []byte) error {
 	m.buf = gremlin.NewReader(data)
 	offset := 0
@@ -1389,6 +1435,8 @@ func (m *SetupRequestReader) Unmarshal(data []byte) error {
 		switch tag {
 		case wireSetupRequest_Version:
 			m.offsetVersion = offset
+		case wireSetupRequest_MeshShare:
+			m.offsetMeshShare = offset
 		}
 
 		offset, err = m.buf.SkipData(offset, wire)
@@ -1405,6 +1453,7 @@ func (m *SetupRequestReader) ToStruct() *SetupRequest {
 	}
 	res := &SetupRequest{}
 	res.Version = m.GetVersion()
+	res.MeshShare = m.GetMeshShare()
 
 	return res
 }
@@ -1417,7 +1466,8 @@ func (s *SetupRequestReader) SourceBytes() []byte {
 }
 
 type SetupRequest struct {
-	Version uint64 `json:"version,omitempty"`
+	Version   uint64    `json:"version,omitempty"`
+	MeshShare MeshShare `json:"mesh_share,omitempty"`
 }
 
 func (s *SetupRequest) Marshal() []byte {
@@ -1441,6 +1491,9 @@ func (s *SetupRequest) MarshalTo(res *gremlin.Writer) {
 	if s.Version != 0 {
 		res.AppendUint64(wireSetupRequest_Version, s.Version)
 	}
+	if s.MeshShare != 0 {
+		res.AppendInt32(wireSetupRequest_MeshShare, int32(s.MeshShare))
+	}
 }
 
 func (s *SetupRequest) Copy() *SetupRequest {
@@ -1449,6 +1502,7 @@ func (s *SetupRequest) Copy() *SetupRequest {
 	}
 	res := &SetupRequest{}
 	res.Version = s.Version
+	res.MeshShare = s.MeshShare
 
 	return res
 }
@@ -1465,6 +1519,12 @@ func (s *SetupRequest) XXX_PbContentSize() int {
 		size += entrySize
 	}
 
+	if s.MeshShare != 0 {
+		var entrySize = 0
+		entrySize = gremlin.SizeTag(wireSetupRequest_MeshShare) + gremlin.SizeInt32(int32(s.MeshShare))
+		size += entrySize
+	}
+
 	return size
 }
 
@@ -1474,6 +1534,7 @@ const (
 	wireSetupResponse_InstanceId      gremlin.ProtoWireNumber = 3
 	wireSetupResponse_MeshPeerId      gremlin.ProtoWireNumber = 4
 	wireSetupResponse_MeshStatus      gremlin.ProtoWireNumber = 5
+	wireSetupResponse_MeshInvite      gremlin.ProtoWireNumber = 6
 )
 
 type SetupResponseReader struct {
@@ -1484,18 +1545,21 @@ type SetupResponseReader struct {
 	dataInstanceId      string
 	dataMeshPeerId      []byte
 	dataMeshStatus      MeshStatus
+	dataMeshInvite      string
 
 	offsetVersion         int
 	offsetInstanceIdBytes int
 	offsetInstanceId      int
 	offsetMeshPeerId      int
 	offsetMeshStatus      int
+	offsetMeshInvite      int
 
 	parsedVersion         bool
 	parsedInstanceIdBytes bool
 	parsedInstanceId      bool
 	parsedMeshPeerId      bool
 	parsedMeshStatus      bool
+	parsedMeshInvite      bool
 }
 
 func NewSetupResponseReader() *SetupResponseReader {
@@ -1618,6 +1682,29 @@ func (m *SetupResponseReader) readMeshStatus() MeshStatus {
 	return entry
 }
 
+func (m *SetupResponseReader) GetMeshInvite() string {
+	if m == nil {
+		return ""
+	}
+	return m.readMeshInvite()
+}
+
+func (m *SetupResponseReader) readMeshInvite() string {
+	if m.parsedMeshInvite {
+		return m.dataMeshInvite
+	}
+	wOffset := m.offsetMeshInvite
+
+	var entry string
+	if wOffset > 0 {
+		entry = m.buf.ReadString(wOffset)
+	}
+
+	m.dataMeshInvite = entry
+	m.parsedMeshInvite = true
+	return entry
+}
+
 func (m *SetupResponseReader) Unmarshal(data []byte) error {
 	m.buf = gremlin.NewReader(data)
 	offset := 0
@@ -1639,6 +1726,8 @@ func (m *SetupResponseReader) Unmarshal(data []byte) error {
 			m.offsetMeshPeerId = offset
 		case wireSetupResponse_MeshStatus:
 			m.offsetMeshStatus = offset
+		case wireSetupResponse_MeshInvite:
+			m.offsetMeshInvite = offset
 		}
 
 		offset, err = m.buf.SkipData(offset, wire)
@@ -1659,6 +1748,7 @@ func (m *SetupResponseReader) ToStruct() *SetupResponse {
 	res.InstanceId = m.GetInstanceId()
 	res.MeshPeerId = m.GetMeshPeerId()
 	res.MeshStatus = m.GetMeshStatus()
+	res.MeshInvite = m.GetMeshInvite()
 
 	return res
 }
@@ -1676,6 +1766,7 @@ type SetupResponse struct {
 	InstanceId      string     `json:"instance_id,omitempty"`
 	MeshPeerId      []byte     `json:"mesh_peer_id,omitempty"`
 	MeshStatus      MeshStatus `json:"mesh_status,omitempty"`
+	MeshInvite      string     `json:"mesh_invite,omitempty"`
 }
 
 func (s *SetupResponse) Marshal() []byte {
@@ -1711,6 +1802,9 @@ func (s *SetupResponse) MarshalTo(res *gremlin.Writer) {
 	if s.MeshStatus != 0 {
 		res.AppendInt32(wireSetupResponse_MeshStatus, int32(s.MeshStatus))
 	}
+	if s.MeshInvite != "" {
+		res.AppendString(wireSetupResponse_MeshInvite, s.MeshInvite)
+	}
 }
 
 func (s *SetupResponse) Copy() *SetupResponse {
@@ -1723,6 +1817,7 @@ func (s *SetupResponse) Copy() *SetupResponse {
 	res.InstanceId = s.InstanceId
 	res.MeshPeerId = s.MeshPeerId
 	res.MeshStatus = s.MeshStatus
+	res.MeshInvite = s.MeshInvite
 
 	return res
 }
@@ -1763,6 +1858,13 @@ func (s *SetupResponse) XXX_PbContentSize() int {
 	if s.MeshStatus != 0 {
 		var entrySize = 0
 		entrySize = gremlin.SizeTag(wireSetupResponse_MeshStatus) + gremlin.SizeInt32(int32(s.MeshStatus))
+		size += entrySize
+	}
+
+	if s.MeshInvite != "" {
+		var entrySize = 0
+		entrySize = gremlin.SizeString(s.MeshInvite)
+		entrySize += gremlin.SizeUint64(uint64(entrySize)) + gremlin.SizeTag(wireSetupResponse_MeshInvite)
 		size += entrySize
 	}
 

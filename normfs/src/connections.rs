@@ -123,7 +123,7 @@ impl Active {
 struct Change {
     info: ConnectionInfo,
     kind: Kind,
-    stamp: u64,
+    stamp: Stamp,
     close: CloseReason,
     code: u8,
     done: Option<oneshot::Sender<()>>,
@@ -151,7 +151,7 @@ impl Registry {
             .send(Change {
                 info,
                 kind,
-                stamp: stamp.local_stamp_ns,
+                stamp,
                 close: CloseReason::Unspecified,
                 code: 0,
                 done: Some(done),
@@ -171,7 +171,7 @@ impl Registry {
             tx.send(Change {
                 info: active.snapshot(stamp),
                 kind: Kind::Status,
-                stamp: stamp.local_stamp_ns,
+                stamp,
                 close: CloseReason::Unspecified,
                 code: 0,
                 done: None,
@@ -192,7 +192,7 @@ impl Registry {
             let _ = tx.send(Change {
                 info: active.snapshot(stamp),
                 kind: Kind::Disconnected,
-                stamp: stamp.local_stamp_ns,
+                stamp,
                 close,
                 code,
                 done: None,
@@ -209,7 +209,7 @@ async fn write(
     queue: QueueId,
     placer: Placer,
     max_record: usize,
-    startup_id: Bytes,
+    startup_offset: Bytes,
     mut rx: mpsc::UnboundedReceiver<Change>,
 ) -> io::Result<()> {
     // Only the writer sees the exact prefix a remote reader can replay.
@@ -229,7 +229,7 @@ async fn write(
             change.close,
             change.code,
             count,
-            &startup_id,
+            &startup_offset,
         )
         .map_err(io::Error::other)?;
         if data.len() > max_record {
@@ -281,9 +281,8 @@ impl Log {
                     .ok_or_else(closing)?
                     .as_ref()
                     .map_or_else(UintN::zero, UintN::increment);
-                let startup_id = id.value_to_bytes();
-                let boot =
-                    started(Stamp::now().local_stamp_ns, &startup_id).map_err(io::Error::other)?;
+                let startup_offset = id.value_to_bytes();
+                let boot = started(Stamp::now(), &startup_offset).map_err(io::Error::other)?;
                 if boot.len() > max || fs.placer.append(&self.queue, boot).await != Some(id) {
                     return Err(io::Error::other("could not append server startup"));
                 }
@@ -297,7 +296,7 @@ impl Log {
                     self.queue.clone(),
                     fs.placer.clone(),
                     max,
-                    startup_id,
+                    startup_offset,
                     rx,
                 )));
                 Ok(())

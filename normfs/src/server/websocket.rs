@@ -107,7 +107,19 @@ pub async fn handle_tracked_websocket(
     ws: fastwebsockets::WebSocket<TokioIo<Upgraded>>,
     normfs: Arc<NormFS>,
     client_id: String,
+    connection: Connection,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    handle_tracked_websocket_with_invite(ws, normfs, client_id, connection, None).await
+}
+
+/// A host can allow a trusted Viewer to explicitly request its private Mesh
+/// link. Ordinary WebSocket, TCP and Mesh sessions never disclose it.
+pub async fn handle_tracked_websocket_with_invite(
+    ws: fastwebsockets::WebSocket<TokioIo<Upgraded>>,
+    normfs: Arc<NormFS>,
+    client_id: String,
     mut connection: Connection,
+    invite: Option<ncmesh::MeshAddress>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     connection.upgrade().await?;
     let (rx, mut tx) = ws.split(tokio::io::split);
@@ -117,7 +129,7 @@ pub async fn handle_tracked_websocket(
         mpsc::channel::<Encoded>(RESPONSE_CHANNEL_BUFFER);
     let (control_tx, mut control_rx) = mpsc::channel::<Frame<'static>>(CONTROL_CHANNEL_BUFFER);
 
-    let command_processor = CommandProcessor::new(normfs.clone());
+    let command_processor = CommandProcessor::new(normfs.clone()).with_mesh_invite(invite);
     let response_sender = Arc::new(WebSocketResponseSender::new(
         client_id.clone(),
         normfs_response_tx,

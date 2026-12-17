@@ -20,6 +20,7 @@ struct CSetupResponse {
     instance_id: CBytes,
     mesh_peer_id: CBytes,
     mesh_status: c_int,
+    mesh_invite: CBytes,
     size: usize,
 }
 
@@ -67,7 +68,7 @@ struct CServerResponse {
     size: usize,
 }
 
-const _: () = assert!(std::mem::size_of::<CSetupResponse>() == 72);
+const _: () = assert!(std::mem::size_of::<CSetupResponse>() == 88);
 const _: () = assert!(std::mem::size_of::<CPingRequest>() == 24);
 const _: () = assert!(std::mem::size_of::<CPingResponse>() == 32);
 const _: () = assert!(std::mem::size_of::<CWriteResponse>() == 40);
@@ -81,7 +82,8 @@ unsafe extern "C" {
 
 /// What the server says to a client, borrowed from whoever says it: encoding
 /// reads the fields where they are.
-#[derive(Clone, Copy, Debug)]
+// A setup reply can borrow a confidential pairing link.
+#[derive(Clone, Copy)]
 pub enum Response<'a> {
     Setup {
         version: u64,
@@ -89,6 +91,7 @@ pub enum Response<'a> {
         instance_id: &'a str,
         mesh_peer_id: &'a [u8],
         mesh_status: MeshStatus,
+        mesh_invite: &'a str,
     },
     Ping {
         local_stamp_ns: u64,
@@ -147,6 +150,7 @@ impl Response<'_> {
                 instance_id,
                 mesh_peer_id,
                 mesh_status,
+                mesh_invite,
             } => {
                 setup = Some(CSetupResponse {
                     version,
@@ -154,6 +158,7 @@ impl Response<'_> {
                     instance_id: CBytes::of(instance_id.as_bytes()),
                     mesh_peer_id: CBytes::of(mesh_peer_id),
                     mesh_status: mesh_status.into(),
+                    mesh_invite: CBytes::of(mesh_invite.as_bytes()),
                     size: 0,
                 });
             }

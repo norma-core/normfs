@@ -14,7 +14,7 @@ typedef char normfs_request_ok_ok[(int)GREMLIN_OK == NORMFS_REQUEST_OK ? 1 : -1]
 
 /* request.rs mirrors the structs and asserts the same sizes. */
 typedef char normfs_request_size_ok[
-    sizeof(struct normfs_request) == 152 && sizeof(struct normfs_request_span) == 16 ? 1 : -1];
+    sizeof(struct normfs_request) == 160 && sizeof(struct normfs_request_span) == 16 ? 1 : -1];
 
 /* Each part is decoded into its own local and req is filled once at the end,
  * so no fact about req has to be carried across a call or a branch. */
@@ -112,13 +112,13 @@ normfs_request_repeats(const uint8_t *p, size_t n, uint32_t tag)
 
 /*@ requires len == 0 || \valid_read(buf + (0 .. len - 1));
     requires gremlin_span_in(m, (uint8_t *)buf, len);
-    requires \valid(version);
-    assigns *version;
+    requires \valid(version) && \valid(share) && \separated(version, share);
+    assigns *version, *share;
     ensures normfs_request_status(\result);
 */
 static int
 normfs_request_decode_setup(const uint8_t *buf, size_t len, struct gremlin_bytes m,
-    uint64_t *version)
+    uint64_t *version, int *share)
 {
 	normfs_SetupRequest_reader r;
 	enum gremlin_error err;
@@ -128,6 +128,7 @@ normfs_request_decode_setup(const uint8_t *buf, size_t len, struct gremlin_bytes
 	err = normfs_SetupRequest_reader_init(&r, m.data, m.len);
 	if (err != GREMLIN_OK) return (int)err;
 	*version = normfs_SetupRequest_reader_get_version(&r);
+	*share = normfs_SetupRequest_reader_get_mesh_share(&r);
 	return NORMFS_REQUEST_OK;
 }
 
@@ -315,10 +316,11 @@ static void
 normfs_request_fill(struct normfs_request *req, size_t len,
     const struct normfs_request_read *rd, const struct normfs_request_write *w,
     uint64_t version, uint64_t sequence, uint64_t timestamp,
-    unsigned has_setup, unsigned has_ping)
+    int share, unsigned has_setup, unsigned has_ping)
 {
 	(void)len;
 	req->setup_version = version;
+	req->mesh_share = share;
 	req->ping_sequence = sequence;
 	req->ping_client_timestamp_ns = timestamp;
 	req->write_id = w->id;
@@ -369,6 +371,7 @@ normfs_request_decode(const uint8_t *buf, size_t len,
 	normfs_ClientRequest_reader r;
 	struct normfs_request_read rd = {0};
 	struct normfs_request_write w = {0};
+	int share = 0;
 	uint64_t version = 0u, sequence = 0u, timestamp = 0u;
 	struct gremlin_bytes setup_m, ping_m, write_m, read_m;
 	unsigned has_setup, has_ping, has_write, has_read;
@@ -389,7 +392,7 @@ normfs_request_decode(const uint8_t *buf, size_t len,
 	write_m = r.write;
 	read_m = r.read;
 	if (has_setup) {
-		status = normfs_request_decode_setup(buf, len, setup_m, &version);
+		status = normfs_request_decode_setup(buf, len, setup_m, &version, &share);
 		if (status != NORMFS_REQUEST_OK) return status;
 	}
 	if (has_ping) {
@@ -408,7 +411,7 @@ normfs_request_decode(const uint8_t *buf, size_t len,
 	}
 
 	normfs_request_fill(req, len, &rd, &w, version, sequence, timestamp,
-	    has_setup, has_ping);
+	    share, has_setup, has_ping);
 	if (w.packets > packets_cap || rd.encodings > encodings_cap)
 		return NORMFS_REQUEST_ERR_NO_SPACE;
 	return NORMFS_REQUEST_OK;

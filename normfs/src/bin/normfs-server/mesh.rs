@@ -1,5 +1,8 @@
 use normfs::server::mesh::{MeshAccess, MeshConfig, NodeId};
+use std::fs::OpenOptions;
+use std::io::{self, Read, Write};
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, clap::Args)]
 pub(super) struct MeshArgs {
@@ -10,6 +13,10 @@ pub(super) struct MeshArgs {
     /// Allow only these peers (repeatable hex or base64url IDs). Omit or use '*' for all authenticated peers
     #[arg(long, value_name = "NODE_ID|*", requires = "mesh_listen", allow_hyphen_values = true, value_parser = parse_peer)]
     mesh_allow_peer: Vec<Peer>,
+
+    /// Write the permanent private pairing link to a file in a private directory
+    #[arg(long, value_name = "PATH", requires = "mesh_listen")]
+    pub(super) mesh_invite_file: Option<PathBuf>,
 
     /// Disable the regular TCP listener
     #[arg(long, requires = "mesh_listen", conflicts_with = "addr")]
@@ -69,6 +76,62 @@ impl MeshArgs {
         cfg.tcp_relays = self.mesh_tcp_relay;
         cfg.self_relay = self.mesh_self_relay;
         Ok(Some(cfg))
+    }
+}
+
+// A restart can reuse the same private file. Never replace a different
+// identity's invite or print the link on either output stream.
+pub(super) fn write_invite(path: &Path, uri: &str) -> io::Result<()> {
+    let mut create = OpenOptions::new();
+    create.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        create.mode(0o600);
+    }
+    let line = format!("{uri}\n");
+    match create.open(path) {
+        Ok(mut file) => {
+            file.write_all(line.as_bytes())?;
+            file.sync_all()
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            if !path.symlink_metadata()?.is_file() {
+                return Err(e);
+            }
+            let mut open = OpenOptions::new();
+            open.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            let file = open.open(path)?;
+            let info = file.metadata()?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if info.permissions().mode() & 0o077 != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "Mesh invite file must be private",
+                    ));
+                }
+            }
+            if !info.is_file() || info.len() != line.len() as u64 {
+                return Err(e);
+            }
+            let mut existing = Vec::new();
+            file.take(info.len() + 1).read_to_end(&mut existing)?;
+            if existing != line.as_bytes() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Mesh invite file contains a different link",
+                ));
+            }
+            Ok(())
+        }
+        Err(e) => Err(e),
     }
 }
 

@@ -108,12 +108,19 @@ relays can misreport them. A peer close code is an application-defined
 byte, including zero. A missing reason means the server did not observe
 one. The server never copies request bodies or close text into the log.
 
+Every event, including `CK_STARTED`, carries the same three fields as
+Station records. Compare `app_start_id` across queues on this Station.
+Use `monotonic_stamp_ns` to compare times during that run and `local_stamp_ns`
+for wall time. `duration_ns` measures connection age on the monotonic clock.
+The process start ID has one-second resolution. Within this queue, compare
+`startup_offset` to distinguish even two starts in the same second.
+
 For a counter, read only the newest entry with `OT_SHIFT_FROM_TAIL`,
 offset zero, limit one and step one. Each event's `active_count` includes
 all open sockets, Mesh sessions and streams after that event. An HTTP
 upgrade keeps the same connection ID and count.
 
-For the full list, copy that event's `startup_id` into `Offset.id.raw`.
+For the full list, copy that event's `startup_offset` into `Offset.id.raw`.
 Read with `OT_ABSOLUTE`, limit zero and step one to replay the current run
 and keep receiving changes. Each startup entry points to itself. Clear
 the list and recent disconnects on `CK_STARTED`. Remove an ID on
@@ -283,8 +290,10 @@ The standard server starts with TCP only. To serve NormFS over encrypted
 ncmesh streams on loopback, run the same binary with Mesh enabled.
 
 ```bash
+mkdir -p -m 700 ./private
 ./target/release/normfs-server --data-dir ./normfs_data \
-  --mesh-only --mesh-listen 127.0.0.1:47621
+  --mesh-only --mesh-listen 127.0.0.1:47621 \
+  --mesh-invite-file ./private/invite
 ```
 
 **By default, every authenticated Mesh peer can read all queues and write application queues.**
@@ -296,21 +305,24 @@ queue access. Mixing `'*'` and IDs is an error.
 The [Go Mesh client](normfs_go/README.md#connect-over-mesh) uses
 `NewMeshClient` with a caller-owned endpoint and an optional direct address.
 
-The server prints its node ID and UDP address at startup. On the same host,
-connect to `ncmesh://<server-id>?direct=127.0.0.1:47621` and open
-`ncmesh::stream::PORT_NORMFS` (1) on the connected peer. For a remote
-client, use a reachable address on both ends. Frames use the same eight-byte
-little-endian length and protobuf payload as TCP. The server derives its node
-identity from the data directory's `.crypto_seed` and stores peer state in
-`.mesh/`.
+**First pairing needs the permanent private `ncmesh://` invite.** The server
+prints only its public ID and UDP address. Use `--mesh-invite-file` to save
+the link in a private directory. On Unix the server creates it with mode
+`0600`. It can reuse a matching file on restart and refuses to replace a
+different file. Send the link privately to each new peer. Anyone with a copy
+can pair whenever Mesh is enabled for this identity. The allowlist still
+controls queue access.
+
+After pairing, reconnect using `ncmesh://<server-id>` and the client's saved
+state. Supply the direct address or relays separately. Open virtual port
+`ncmesh::stream::PORT_NORMFS` (1). Frames use the same eight-byte little-endian
+length and protobuf payload as TCP. The server derives its identity from
+`.crypto_seed` in the data directory and keeps peer state in `.mesh/`.
 
 `fs.get_mesh_peer_id()` returns the public `NodeId` before binding.
-For any transport, send `Request::Setup { version: 1 }`. The setup response
-includes the 48-byte `mesh_peer_id` and a `mesh_status` enum. Advertise the
-address only for `MS_ENABLED` with a valid ID. `MS_DISABLED` means the
-listener is off. `MS_UNSPECIFIED` or an unknown value gives no assurance
-of availability. The ID stays the same when disabled. Clients still need
-a reachable address or relay. The 32-byte NormFS instance ID is separate.
+Ordinary setup includes the 48-byte `mesh_peer_id` and `mesh_status`.
+Advertise the ID only for `MS_ENABLED` with a valid ID. The ID stays
+the same when disabled. The 32-byte NormFS instance ID is separate.
 
 - Without `--mesh-listen`, the server starts only TCP. With it, TCP also
   listens on `--addr` (default `0.0.0.0:8888`) unless you pass `--mesh-only`.
@@ -353,6 +365,12 @@ Set `config.relays` and `config.tcp_relays` to lists of host and port strings.
 Set `config.self_relay` to `Some(socket_addr)` to host a relay. The default
 `MeshAccess::All` permits every authenticated peer. An empty
 `MeshAccess::Only(vec![])` denies everyone.
+
+`endpoint.invite().to_uri()` returns the permanent private link without
+network hints. A host may pass the invitation to
+`handle_tracked_websocket_with_invite` for a Viewer allowed to share it.
+Only a separate setup request with `mesh_share = MSH_INVITE` on that
+connection receives `mesh_invite`. Keep the reply out of logs and history.
 
 Use `endpoint.mux()` to register other services before starting the server.
 For a host with its own shutdown signal, `endpoint.run_until(stop)` takes a
@@ -542,8 +560,18 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.4** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.5** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.5 puts Station's timestamp fields at 1–3 in every connection
+event and names the replay pointer `startup_offset`. The connection record
+layout changed. Use matching readers and start replay at the latest
+`CK_STARTED` written by 0.7.5.
+
+Mesh uses ncmesh 0.1.1. New peers need a permanent private invite.
+Paired peers can reconnect with the shorter public Mesh ID. A host that
+enables sharing on a Viewer WebSocket can return the invite in response
+to `MSH_INVITE`. Routine setup keeps the public ID and listener status.
 
 Version 0.7.4 records TCP, WebSocket and Mesh [connection history](#connection-history)
 in one queue. Setup reports listener availability in `mesh_status`.

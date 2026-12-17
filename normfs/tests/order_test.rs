@@ -17,7 +17,11 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use normfs::{NormFS, NormFsSettings, ReadPosition};
-use normfs_types::{DataSource, QueueId, QueueIdResolver, ReadEntry};
+use normfs_crypto::CryptoContext;
+use normfs_fs::{Fs, Scan, ScanResult};
+use normfs_store::PersistStore;
+use normfs_types::QueueId;
+use normfs_wal::{WalEntryV1, WalHeaderV1, WalStore};
 use tokio::sync::mpsc;
 use uintn::UintN;
 
@@ -46,68 +50,78 @@ fn size_for(i: usize) -> usize {
     }
 }
 
-fn wal_dir(base: &std::path::Path, queue: &QueueId) -> std::path::PathBuf {
-    base.join(queue.to_string().trim_start_matches('/'))
-        .join("wal")
-}
+/// The archiver publishes a sealed file before unlinking its WAL. After close
+/// either tier may hold a rotation, and the same file may appear in both.
+async fn check_disk_order(
+    path: &std::path::Path,
+    queue: &QueueId,
+    count: usize,
+    expected: impl Fn(usize) -> Bytes,
+) -> usize {
+    let fs = Fs::new(Default::default()).unwrap();
+    let (written, _) = mpsc::unbounded_channel();
+    let (complete, _) = mpsc::unbounded_channel();
+    let wal = WalStore::with_fs(path, written.clone(), complete, fs.clone());
+    let store = PersistStore::new(
+        path,
+        Default::default(),
+        Arc::new(CryptoContext::open(path).unwrap()),
+        Arc::new(wal),
+        fs.clone(),
+        written,
+    );
 
-/// Every entry in the queue's WAL files, decoded from the files themselves and
-/// concatenated in file order.
-///
-/// This does not consult the memory store, the reader FSM or anything that
-/// could paper over the bytes: `read_wal_file_range` decodes the frames and
-/// derives each id from the header and the entry's position, exactly as
-/// recovery does.
-async fn entries_on_disk(dir: &std::path::Path) -> Vec<ReadEntry> {
-    let fs = normfs_fs::Fs::new(normfs_fs::FsConfig::default()).unwrap();
-    let mut file_ids: Vec<UintN> = std::fs::read_dir(dir)
-        .expect("wal directory")
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|x| x == "wal"))
-        .filter_map(|e| {
-            // File names are the id in hex, zero-padded to a multiple of three
-            // so that lexicographic order matches numeric order.
-            e.path()
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .and_then(|s| u64::from_str_radix(s, 16).ok())
-                .map(UintN::from)
-        })
-        .collect();
-    file_ids.sort();
-
-    let mut out = Vec::new();
-    for file_id in file_ids {
-        // Where this file's ids start. A V1 file stores no ids, so asking it
-        // for a range below its own first entry asks for nothing -- and the
-        // first entry is exactly what its header says came before it.
-        let header = normfs_wal::read_wal_header(&fs, dir, &file_id)
-            .await
-            .expect("a wal file has a header");
-        let (tx, mut rx) = mpsc::channel(4096);
-        let dir = dir.to_path_buf();
-        let id = file_id.clone();
-        let from = header.num_entries_before.clone();
-        let fs = fs.clone();
-        let reader = tokio::spawn(async move {
-            normfs_wal::read_wal_file_range(
-                &fs,
-                &dir,
-                &id,
-                &from,
-                &None,
-                1,
-                &tx,
-                DataSource::DiskWal,
-            )
-            .await
-        });
-        while let Some(entry) = rx.recv().await {
-            out.push(entry);
+    let mut files = BTreeMap::new();
+    if let ScanResult::All(ids) = fs
+        .scan_ids(&queue.to_wal_dir(path), "wal", Scan::All)
+        .await
+        .unwrap()
+    {
+        for id in ids {
+            let bytes = fs.read_whole(&queue.to_wal_path(path, &id)).await.unwrap();
+            files.insert(id, bytes);
         }
-        let _ = reader.await;
     }
-    out
+    if let ScanResult::All(ids) = fs
+        .scan_ids(&queue.to_store_dir(path), "store", Scan::All)
+        .await
+        .unwrap()
+    {
+        for id in ids {
+            let sealed = fs
+                .read_whole(&queue.to_store_path(path, &id))
+                .await
+                .unwrap();
+            let bytes = store.extract_wal_bytes(queue, &id, sealed, true).unwrap();
+            if let Some(wal) = files.insert(id.clone(), bytes.clone()) {
+                assert!(wal == bytes, "store and WAL disagree for file {id}");
+            }
+        }
+    }
+
+    let mut seen = 0;
+    let mut nonempty = 0;
+    for (file_id, bytes) in files {
+        let (header, mut at) = WalHeaderV1::from_bytes(&bytes).unwrap();
+        let mut index = 0;
+        while at < bytes.len() {
+            let (entry, id, used) =
+                WalEntryV1::iter_next(&bytes[at..], header.num_entries_before, index).unwrap();
+            assert_eq!(id, seen as u64, "out of order in file {file_id}");
+            assert!(
+                entry.record == expected(seen),
+                "wrong payload for id {id} in file {file_id}"
+            );
+            at += used;
+            index += 1;
+            seen += 1;
+        }
+        if index > 0 {
+            nonempty += 1;
+        }
+    }
+    assert_eq!(seen, count, "every accepted record must be on disk");
+    nonempty
 }
 
 fn settings() -> NormFsSettings {
@@ -193,43 +207,17 @@ async fn what_was_accepted_is_on_disk_in_the_order_it_was_accepted() {
         }
 
         follower.abort();
-        let instance = fs.get_instance_id().to_string();
+        if let Err(err) = follower.await {
+            assert!(err.is_cancelled(), "reader failed: {err}");
+        }
         fs.close().await.unwrap();
 
-        // The claim, made about the bytes on disk rather than about what a
-        // reader reconstructs from them.
-        let resolver = QueueIdResolver::new(&instance);
-        let dir = wal_dir(&path, &resolver.resolve("ordered"));
-        assert!(
-            std::fs::read_dir(&dir).unwrap().count() > 1,
-            "the queue should have rotated, or this proves nothing about file boundaries"
-        );
-
-        // Whatever the WAL still holds -- the older files have been migrated to
-        // the store and removed, which is the normal course of things -- must
-        // be a contiguous run of the sequence, in order, carrying the payloads
-        // those ids were given.
-        let on_disk = entries_on_disk(&dir).await;
-        assert!(
-            !on_disk.is_empty(),
-            "the queue's remaining WAL files decoded to nothing"
-        );
-        let first = on_disk[0].id.to_u64().unwrap();
-        for (offset, entry) in on_disk.iter().enumerate() {
-            let id = UintN::from(first + offset as u64);
-            assert_eq!(
-                entry.id, id,
-                "the WAL holds a gap: entry at offset {offset} answers to {}",
-                entry.id
-            );
-            let i = expected[&id];
-            assert_eq!(
-                entry.data,
-                payload(i, size_for(i)),
-                "the entry answering to {id} carries record {i}'s id and another record's \
-                 payload: the bytes reached the file out of the order they were accepted in"
-            );
-        }
+        let files = check_disk_order(&path, &queue, COUNT, |n| {
+            let i = expected[&UintN::from(n as u64)];
+            payload(i, size_for(i))
+        })
+        .await;
+        assert!(files > 1, "the test must cross a file boundary");
         expected
     };
 
@@ -295,37 +283,19 @@ async fn a_wide_record_keeps_its_place_among_ordinary_ones() {
     // One file, so this is about order within a file rather than between files.
     settings.wal_settings.max_file_size = 512 * 1024 * 1024;
 
-    let instance = {
-        let fs = NormFS::new(path.clone(), settings.clone()).await.unwrap();
-        let queue = fs.resolve("mixed");
-        fs.ensure_queue_exists_for_write(&queue).await.unwrap();
+    let fs = NormFS::new(path.clone(), settings).await.unwrap();
+    let queue = fs.resolve("mixed");
+    fs.ensure_queue_exists_for_write(&queue).await.unwrap();
 
-        for i in 0..COUNT {
-            // Every third record takes most of a page.
-            let size = if i % 3 == 2 { 200 * 1024 } else { 256 };
-            let id = fs.enqueue(&queue, payload(i, size)).await.unwrap();
-            assert_eq!(id, UintN::from(i as u64));
-        }
-        let instance = fs.get_instance_id().to_string();
-        fs.close().await.unwrap();
-        instance
-    };
-
-    let resolver = QueueIdResolver::new(&instance);
-    let dir = wal_dir(&path, &resolver.resolve("mixed"));
-    let on_disk = entries_on_disk(&dir).await;
-
-    assert_eq!(on_disk.len(), COUNT);
-    for (n, entry) in on_disk.iter().enumerate() {
-        let size = if n % 3 == 2 { 200 * 1024 } else { 256 };
-        assert_eq!(entry.id, UintN::from(n as u64));
-        assert_eq!(
-            entry.data,
-            payload(n, size),
-            "position {n} on disk holds another record: a wide record overtook, or was \
-             overtaken by, the small ones around it"
-        );
+    let record = |i: usize| payload(i, if i % 3 == 2 { 200 * 1024 } else { 256 });
+    for i in 0..COUNT {
+        let id = fs.enqueue(&queue, record(i)).await.unwrap();
+        assert_eq!(id, UintN::from(i as u64));
     }
+    fs.close().await.unwrap();
+
+    let files = check_disk_order(&path, &queue, COUNT, record).await;
+    assert_eq!(files, 1, "the test must stay within one file");
 }
 
 /// A record too large for a page is refused before it takes an id.

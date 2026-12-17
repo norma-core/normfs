@@ -40,6 +40,7 @@ fn setup_preserves_identity_and_reports_unknown_listener_states_as_unspecified()
         instance_id: "",
         mesh_peer_id: &peer,
         mesh_status: super::MeshStatus::Enabled,
+        mesh_invite: "",
     };
     let mut bytes = vec![0x0a, 52, 0x08, 1, 0x22, 48];
     bytes.extend_from_slice(&peer);

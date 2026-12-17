@@ -1098,9 +1098,11 @@ normfs_connections_Path_reader_get_tcp_mask(const normfs_connections_Path_reader
 }
 
 typedef struct normfs_connections_Event {
+	uint64_t	monotonic_stamp_ns;
+	uint64_t	local_stamp_ns;
+	uint64_t	app_start_id;
 	normfs_connections_Kind	kind;
 	struct gremlin_bytes	connection_id;
-	uint64_t	local_stamp_ns;
 	uint64_t	duration_ns;
 	normfs_connections_Service	service;
 	uint64_t	stream_id;
@@ -1110,7 +1112,7 @@ typedef struct normfs_connections_Event {
 	normfs_connections_CloseReason	close_reason;
 	uint32_t	peer_code;
 	uint32_t	active_count;
-	struct gremlin_bytes	startup_id;
+	struct gremlin_bytes	startup_offset;
 	size_t	_size;
 } normfs_connections_Event;
 
@@ -1137,14 +1139,20 @@ normfs_connections_Event_cached_size(const normfs_connections_Event *m)
 */
 
 /*@ axiomatic normfs_connections_Event_tsize_ax {
+    logic integer normfs_connections_Event_monotonic_stamp_ns_size{L}(normfs_connections_Event *m) =
+      m->monotonic_stamp_ns != 0 ? 1 + varint_size(m->monotonic_stamp_ns) : 0;
+
+    logic integer normfs_connections_Event_local_stamp_ns_size{L}(normfs_connections_Event *m) =
+      m->local_stamp_ns != 0 ? 1 + varint_size(m->local_stamp_ns) : 0;
+
+    logic integer normfs_connections_Event_app_start_id_size{L}(normfs_connections_Event *m) =
+      m->app_start_id != 0 ? 1 + varint_size(m->app_start_id) : 0;
+
     logic integer normfs_connections_Event_kind_size{L}(normfs_connections_Event *m) =
       m->kind != 0 ? 1 + varint_size(enum_wire(m->kind)) : 0;
 
     logic integer normfs_connections_Event_connection_id_size{L}(normfs_connections_Event *m) =
       m->connection_id.len > 0 ? 1 + varint_size(m->connection_id.len) + m->connection_id.len : 0;
-
-    logic integer normfs_connections_Event_local_stamp_ns_size{L}(normfs_connections_Event *m) =
-      m->local_stamp_ns != 0 ? 1 + varint_size(m->local_stamp_ns) : 0;
 
     logic integer normfs_connections_Event_duration_ns_size{L}(normfs_connections_Event *m) =
       m->duration_ns != 0 ? 1 + varint_size(m->duration_ns) : 0;
@@ -1160,28 +1168,30 @@ normfs_connections_Event_cached_size(const normfs_connections_Event *m)
 
     logic integer normfs_connections_Event_path_size{L}(normfs_connections_Event *m) =
       m->path != \null ?
-        1 + varint_size(normfs_connections_Path_tsize((normfs_connections_Path *)m->path)) + normfs_connections_Path_tsize((normfs_connections_Path *)m->path) : 0;
+        2 + varint_size(normfs_connections_Path_tsize((normfs_connections_Path *)m->path)) + normfs_connections_Path_tsize((normfs_connections_Path *)m->path) : 0;
 
     logic integer normfs_connections_Event_measurement_size{L}(normfs_connections_Event *m) =
       m->measurement != \null ?
-        1 + varint_size(normfs_connections_Measurement_tsize((normfs_connections_Measurement *)m->measurement)) + normfs_connections_Measurement_tsize((normfs_connections_Measurement *)m->measurement) : 0;
+        2 + varint_size(normfs_connections_Measurement_tsize((normfs_connections_Measurement *)m->measurement)) + normfs_connections_Measurement_tsize((normfs_connections_Measurement *)m->measurement) : 0;
 
     logic integer normfs_connections_Event_close_reason_size{L}(normfs_connections_Event *m) =
-      m->close_reason != 0 ? 1 + varint_size(enum_wire(m->close_reason)) : 0;
+      m->close_reason != 0 ? 2 + varint_size(enum_wire(m->close_reason)) : 0;
 
     logic integer normfs_connections_Event_peer_code_size{L}(normfs_connections_Event *m) =
-      m->peer_code != 0 ? 1 + varint_size(m->peer_code) : 0;
+      m->peer_code != 0 ? 2 + varint_size(m->peer_code) : 0;
 
     logic integer normfs_connections_Event_active_count_size{L}(normfs_connections_Event *m) =
-      m->active_count != 0 ? 1 + varint_size(m->active_count) : 0;
+      m->active_count != 0 ? 2 + varint_size(m->active_count) : 0;
 
-    logic integer normfs_connections_Event_startup_id_size{L}(normfs_connections_Event *m) =
-      m->startup_id.len > 0 ? 1 + varint_size(m->startup_id.len) + m->startup_id.len : 0;
+    logic integer normfs_connections_Event_startup_offset_size{L}(normfs_connections_Event *m) =
+      m->startup_offset.len > 0 ? 2 + varint_size(m->startup_offset.len) + m->startup_offset.len : 0;
 
     logic integer normfs_connections_Event_tsize{L}(normfs_connections_Event *m) =
+      normfs_connections_Event_monotonic_stamp_ns_size(m) +
+      normfs_connections_Event_local_stamp_ns_size(m) +
+      normfs_connections_Event_app_start_id_size(m) +
       normfs_connections_Event_kind_size(m) +
       normfs_connections_Event_connection_id_size(m) +
-      normfs_connections_Event_local_stamp_ns_size(m) +
       normfs_connections_Event_duration_ns_size(m) +
       normfs_connections_Event_service_size(m) +
       normfs_connections_Event_stream_id_size(m) +
@@ -1191,13 +1201,15 @@ normfs_connections_Event_cached_size(const normfs_connections_Event *m)
       normfs_connections_Event_close_reason_size(m) +
       normfs_connections_Event_peer_code_size(m) +
       normfs_connections_Event_active_count_size(m) +
-      normfs_connections_Event_startup_id_size(m);
+      normfs_connections_Event_startup_offset_size(m);
 
     predicate normfs_connections_Event_own{L1,L2}(normfs_connections_Event *m) =
+      \at(m->monotonic_stamp_ns, L1) == \at(m->monotonic_stamp_ns, L2) &&
+      \at(m->local_stamp_ns, L1) == \at(m->local_stamp_ns, L2) &&
+      \at(m->app_start_id, L1) == \at(m->app_start_id, L2) &&
       \at(m->kind, L1) == \at(m->kind, L2) &&
       \at(m->connection_id.len, L1) == \at(m->connection_id.len, L2) &&
       \at(m->connection_id.data, L1) == \at(m->connection_id.data, L2) &&
-      \at(m->local_stamp_ns, L1) == \at(m->local_stamp_ns, L2) &&
       \at(m->duration_ns, L1) == \at(m->duration_ns, L2) &&
       \at(m->service, L1) == \at(m->service, L2) &&
       \at(m->stream_id, L1) == \at(m->stream_id, L2) &&
@@ -1207,14 +1219,16 @@ normfs_connections_Event_cached_size(const normfs_connections_Event *m)
       \at(m->close_reason, L1) == \at(m->close_reason, L2) &&
       \at(m->peer_code, L1) == \at(m->peer_code, L2) &&
       \at(m->active_count, L1) == \at(m->active_count, L2) &&
-      \at(m->startup_id.len, L1) == \at(m->startup_id.len, L2) &&
-      \at(m->startup_id.data, L1) == \at(m->startup_id.data, L2);
+      \at(m->startup_offset.len, L1) == \at(m->startup_offset.len, L2) &&
+      \at(m->startup_offset.data, L1) == \at(m->startup_offset.data, L2);
 
     predicate normfs_connections_Event_nown{L1,L2}(normfs_connections_Event *m) =
+      \at(m->monotonic_stamp_ns, L1) == \at(m->monotonic_stamp_ns, L2) &&
+      \at(m->local_stamp_ns, L1) == \at(m->local_stamp_ns, L2) &&
+      \at(m->app_start_id, L1) == \at(m->app_start_id, L2) &&
       \at(m->kind, L1) == \at(m->kind, L2) &&
       \at(m->connection_id.len, L1) == \at(m->connection_id.len, L2) &&
       \at(m->connection_id.data, L1) == \at(m->connection_id.data, L2) &&
-      \at(m->local_stamp_ns, L1) == \at(m->local_stamp_ns, L2) &&
       \at(m->duration_ns, L1) == \at(m->duration_ns, L2) &&
       \at(m->service, L1) == \at(m->service, L2) &&
       \at(m->stream_id, L1) == \at(m->stream_id, L2) &&
@@ -1224,8 +1238,8 @@ normfs_connections_Event_cached_size(const normfs_connections_Event *m)
       \at(m->close_reason, L1) == \at(m->close_reason, L2) &&
       \at(m->peer_code, L1) == \at(m->peer_code, L2) &&
       \at(m->active_count, L1) == \at(m->active_count, L2) &&
-      \at(m->startup_id.len, L1) == \at(m->startup_id.len, L2) &&
-      \at(m->startup_id.data, L1) == \at(m->startup_id.data, L2);
+      \at(m->startup_offset.len, L1) == \at(m->startup_offset.len, L2) &&
+      \at(m->startup_offset.data, L1) == \at(m->startup_offset.data, L2);
 
     predicate normfs_connections_Event_dsame{L1,L2}(normfs_connections_Event *m) =
       normfs_connections_Event_own{L1,L2}(m) &&
@@ -1245,7 +1259,7 @@ normfs_connections_Event_cached_size(const normfs_connections_Event *m)
     predicate normfs_connections_Event_valid{L}(normfs_connections_Event *m) =
       \valid(m) &&
       (m->connection_id.len == 0 || \valid_read(m->connection_id.data + (0 .. m->connection_id.len - 1))) &&
-      (m->startup_id.len == 0 || \valid_read(m->startup_id.data + (0 .. m->startup_id.len - 1))) &&
+      (m->startup_offset.len == 0 || \valid_read(m->startup_offset.data + (0 .. m->startup_offset.len - 1))) &&
       (m->path != \null ==> normfs_connections_Path_valid((normfs_connections_Path *)m->path)) &&
       (m->path != \null ==> normfs_connections_Path_avoid_normfs_connections_Event((normfs_connections_Path *)m->path, m)) &&
       (m->measurement != \null ==> normfs_connections_Measurement_valid((normfs_connections_Measurement *)m->measurement)) &&
@@ -1258,16 +1272,22 @@ normfs_connections_Event_cached_size(const normfs_connections_Event *m)
       (m->connection_id.len == 0 || \separated(b + (lo .. hi), m->connection_id.data + (0 .. m->connection_id.len - 1))) &&
       (m->path != \null ==> normfs_connections_Path_bufsep((normfs_connections_Path *)m->path, b, lo, hi)) &&
       (m->measurement != \null ==> normfs_connections_Measurement_bufsep((normfs_connections_Measurement *)m->measurement, b, lo, hi)) &&
-      (m->startup_id.len == 0 || \separated(b + (lo .. hi), m->startup_id.data + (0 .. m->startup_id.len - 1))));
+      (m->startup_offset.len == 0 || \separated(b + (lo .. hi), m->startup_offset.data + (0 .. m->startup_offset.len - 1))));
+
+    lemma normfs_connections_Event_monotonic_stamp_ns_size_frame{L1,L2}: \forall normfs_connections_Event *m;
+      normfs_connections_Event_dsame{L1,L2}(m) ==> \at(normfs_connections_Event_monotonic_stamp_ns_size(m), L1) == \at(normfs_connections_Event_monotonic_stamp_ns_size(m), L2);
+
+    lemma normfs_connections_Event_local_stamp_ns_size_frame{L1,L2}: \forall normfs_connections_Event *m;
+      normfs_connections_Event_dsame{L1,L2}(m) ==> \at(normfs_connections_Event_local_stamp_ns_size(m), L1) == \at(normfs_connections_Event_local_stamp_ns_size(m), L2);
+
+    lemma normfs_connections_Event_app_start_id_size_frame{L1,L2}: \forall normfs_connections_Event *m;
+      normfs_connections_Event_dsame{L1,L2}(m) ==> \at(normfs_connections_Event_app_start_id_size(m), L1) == \at(normfs_connections_Event_app_start_id_size(m), L2);
 
     lemma normfs_connections_Event_kind_size_frame{L1,L2}: \forall normfs_connections_Event *m;
       normfs_connections_Event_dsame{L1,L2}(m) ==> \at(normfs_connections_Event_kind_size(m), L1) == \at(normfs_connections_Event_kind_size(m), L2);
 
     lemma normfs_connections_Event_connection_id_size_frame{L1,L2}: \forall normfs_connections_Event *m;
       normfs_connections_Event_dsame{L1,L2}(m) ==> \at(normfs_connections_Event_connection_id_size(m), L1) == \at(normfs_connections_Event_connection_id_size(m), L2);
-
-    lemma normfs_connections_Event_local_stamp_ns_size_frame{L1,L2}: \forall normfs_connections_Event *m;
-      normfs_connections_Event_dsame{L1,L2}(m) ==> \at(normfs_connections_Event_local_stamp_ns_size(m), L1) == \at(normfs_connections_Event_local_stamp_ns_size(m), L2);
 
     lemma normfs_connections_Event_duration_ns_size_frame{L1,L2}: \forall normfs_connections_Event *m;
       normfs_connections_Event_dsame{L1,L2}(m) ==> \at(normfs_connections_Event_duration_ns_size(m), L1) == \at(normfs_connections_Event_duration_ns_size(m), L2);
@@ -1296,8 +1316,8 @@ normfs_connections_Event_cached_size(const normfs_connections_Event *m)
     lemma normfs_connections_Event_active_count_size_frame{L1,L2}: \forall normfs_connections_Event *m;
       normfs_connections_Event_dsame{L1,L2}(m) ==> \at(normfs_connections_Event_active_count_size(m), L1) == \at(normfs_connections_Event_active_count_size(m), L2);
 
-    lemma normfs_connections_Event_startup_id_size_frame{L1,L2}: \forall normfs_connections_Event *m;
-      normfs_connections_Event_dsame{L1,L2}(m) ==> \at(normfs_connections_Event_startup_id_size(m), L1) == \at(normfs_connections_Event_startup_id_size(m), L2);
+    lemma normfs_connections_Event_startup_offset_size_frame{L1,L2}: \forall normfs_connections_Event *m;
+      normfs_connections_Event_dsame{L1,L2}(m) ==> \at(normfs_connections_Event_startup_offset_size(m), L1) == \at(normfs_connections_Event_startup_offset_size(m), L2);
 
     lemma normfs_connections_Event_tsize_frame{L1,L2}: \forall normfs_connections_Event *m;
       normfs_connections_Event_dsame{L1,L2}(m) ==> \at(normfs_connections_Event_tsize(m), L1) == \at(normfs_connections_Event_tsize(m), L2);
@@ -1316,9 +1336,11 @@ normfs_connections_Event_cached_size(const normfs_connections_Event *m)
 /*@ ghost
   /@ requires normfs_connections_Event_valid(m);
      assigns \nothing;
+     ensures normfs_connections_Event_monotonic_stamp_ns_size(m) >= 0;
+     ensures normfs_connections_Event_local_stamp_ns_size(m) >= 0;
+     ensures normfs_connections_Event_app_start_id_size(m) >= 0;
      ensures normfs_connections_Event_kind_size(m) >= 0;
      ensures normfs_connections_Event_connection_id_size(m) >= 0;
-     ensures normfs_connections_Event_local_stamp_ns_size(m) >= 0;
      ensures normfs_connections_Event_duration_ns_size(m) >= 0;
      ensures normfs_connections_Event_service_size(m) >= 0;
      ensures normfs_connections_Event_stream_id_size(m) >= 0;
@@ -1328,7 +1350,7 @@ normfs_connections_Event_cached_size(const normfs_connections_Event *m)
      ensures normfs_connections_Event_close_reason_size(m) >= 0;
      ensures normfs_connections_Event_peer_code_size(m) >= 0;
      ensures normfs_connections_Event_active_count_size(m) >= 0;
-     ensures normfs_connections_Event_startup_id_size(m) >= 0;
+     ensures normfs_connections_Event_startup_offset_size(m) >= 0;
      ensures m->path != \null ==> normfs_connections_Path_tsize((normfs_connections_Path *)m->path) >= 0;
      ensures m->measurement != \null ==> normfs_connections_Measurement_tsize((normfs_connections_Measurement *)m->measurement) >= 0;
      ensures normfs_connections_Event_tsize(m) >= 0;
@@ -1337,9 +1359,11 @@ normfs_connections_Event_cached_size(const normfs_connections_Event *m)
   {
     if (m->path) normfs_connections_Path_tsize_nonneg((normfs_connections_Path *)m->path);
     if (m->measurement) normfs_connections_Measurement_tsize_nonneg((normfs_connections_Measurement *)m->measurement);
+    /@ assert normfs_connections_Event_monotonic_stamp_ns_size(m) >= 0; @/
+    /@ assert normfs_connections_Event_local_stamp_ns_size(m) >= 0; @/
+    /@ assert normfs_connections_Event_app_start_id_size(m) >= 0; @/
     /@ assert normfs_connections_Event_kind_size(m) >= 0; @/
     /@ assert normfs_connections_Event_connection_id_size(m) >= 0; @/
-    /@ assert normfs_connections_Event_local_stamp_ns_size(m) >= 0; @/
     /@ assert normfs_connections_Event_duration_ns_size(m) >= 0; @/
     /@ assert normfs_connections_Event_service_size(m) >= 0; @/
     /@ assert normfs_connections_Event_stream_id_size(m) >= 0; @/
@@ -1349,7 +1373,7 @@ normfs_connections_Event_cached_size(const normfs_connections_Event *m)
     /@ assert normfs_connections_Event_close_reason_size(m) >= 0; @/
     /@ assert normfs_connections_Event_peer_code_size(m) >= 0; @/
     /@ assert normfs_connections_Event_active_count_size(m) >= 0; @/
-    /@ assert normfs_connections_Event_startup_id_size(m) >= 0; @/
+    /@ assert normfs_connections_Event_startup_offset_size(m) >= 0; @/
   }
 */
 
@@ -1368,116 +1392,136 @@ normfs_connections_Event_size(const normfs_connections_Event *m)
 	/*@ ghost _A0: ; */
 	/*@ assert (m->path != \null ==> normfs_connections_Path_valid((normfs_connections_Path *)m->path)); */
 	/*@ assert (m->measurement != \null ==> normfs_connections_Measurement_valid((normfs_connections_Measurement *)m->measurement)); */
+	/*@ assert s + \at(normfs_connections_Event_monotonic_stamp_ns_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
+	if (m->monotonic_stamp_ns != 0) {
+		s += 1
+		   + gremlin_varint_size(m->monotonic_stamp_ns);
+	}
+	/*@ assert s == \at(s, _A0) + \at(normfs_connections_Event_monotonic_stamp_ns_size(m), Pre); */
+	/*@ ghost _A1: ; */
+	/*@ assert s + \at(normfs_connections_Event_local_stamp_ns_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
+	if (m->local_stamp_ns != 0) {
+		s += 1
+		   + gremlin_varint_size(m->local_stamp_ns);
+	}
+	/*@ assert s == \at(s, _A1) + \at(normfs_connections_Event_local_stamp_ns_size(m), Pre); */
+	/*@ ghost _A2: ; */
+	/*@ assert s + \at(normfs_connections_Event_app_start_id_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
+	if (m->app_start_id != 0) {
+		s += 1
+		   + gremlin_varint_size(m->app_start_id);
+	}
+	/*@ assert s == \at(s, _A2) + \at(normfs_connections_Event_app_start_id_size(m), Pre); */
+	/*@ ghost _A3: ; */
 	/*@ assert s + \at(normfs_connections_Event_kind_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
 	if (m->kind != 0) {
 		s += 1
 		   + gremlin_varint_size(gremlin_enum_wire(m->kind));
 	}
-	/*@ assert s == \at(s, _A0) + \at(normfs_connections_Event_kind_size(m), Pre); */
-	/*@ ghost _A1: ; */
+	/*@ assert s == \at(s, _A3) + \at(normfs_connections_Event_kind_size(m), Pre); */
+	/*@ ghost _A4: ; */
 	/*@ assert s + \at(normfs_connections_Event_connection_id_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
 	if (m->connection_id.len > 0) {
 		s += 1
 		   + gremlin_varint_size(m->connection_id.len)
 		   + m->connection_id.len;
 	}
-	/*@ assert s == \at(s, _A1) + \at(normfs_connections_Event_connection_id_size(m), Pre); */
-	/*@ ghost _A2: ; */
-	/*@ assert s + \at(normfs_connections_Event_local_stamp_ns_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
-	if (m->local_stamp_ns != 0) {
-		s += 1
-		   + gremlin_varint_size(m->local_stamp_ns);
-	}
-	/*@ assert s == \at(s, _A2) + \at(normfs_connections_Event_local_stamp_ns_size(m), Pre); */
-	/*@ ghost _A3: ; */
+	/*@ assert s == \at(s, _A4) + \at(normfs_connections_Event_connection_id_size(m), Pre); */
+	/*@ ghost _A5: ; */
 	/*@ assert s + \at(normfs_connections_Event_duration_ns_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
 	if (m->duration_ns != 0) {
 		s += 1
 		   + gremlin_varint_size(m->duration_ns);
 	}
-	/*@ assert s == \at(s, _A3) + \at(normfs_connections_Event_duration_ns_size(m), Pre); */
-	/*@ ghost _A4: ; */
+	/*@ assert s == \at(s, _A5) + \at(normfs_connections_Event_duration_ns_size(m), Pre); */
+	/*@ ghost _A6: ; */
 	/*@ assert s + \at(normfs_connections_Event_service_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
 	if (m->service != 0) {
 		s += 1
 		   + gremlin_varint_size(gremlin_enum_wire(m->service));
 	}
-	/*@ assert s == \at(s, _A4) + \at(normfs_connections_Event_service_size(m), Pre); */
-	/*@ ghost _A5: ; */
+	/*@ assert s == \at(s, _A6) + \at(normfs_connections_Event_service_size(m), Pre); */
+	/*@ ghost _A7: ; */
 	/*@ assert s + \at(normfs_connections_Event_stream_id_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
 	if (m->stream_id != 0) {
 		s += 1
 		   + gremlin_varint_size(m->stream_id);
 	}
-	/*@ assert s == \at(s, _A5) + \at(normfs_connections_Event_stream_id_size(m), Pre); */
-	/*@ ghost _A6: ; */
+	/*@ assert s == \at(s, _A7) + \at(normfs_connections_Event_stream_id_size(m), Pre); */
+	/*@ ghost _A8: ; */
 	/*@ assert s + \at(normfs_connections_Event_virtual_port_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
 	if (m->virtual_port != 0) {
 		s += 1 + gremlin_varint32_size(m->virtual_port);
 	}
-	/*@ assert s == \at(s, _A6) + \at(normfs_connections_Event_virtual_port_size(m), Pre); */
-	/*@ ghost _A7: ; */
+	/*@ assert s == \at(s, _A8) + \at(normfs_connections_Event_virtual_port_size(m), Pre); */
+	/*@ ghost _A9: ; */
 	/*@ assert \at(normfs_connections_Event_measurement_size(m), Pre) >= 0; */
 	/*@ assert \at(normfs_connections_Event_close_reason_size(m), Pre) >= 0; */
 	/*@ assert \at(normfs_connections_Event_peer_code_size(m), Pre) >= 0; */
 	/*@ assert \at(normfs_connections_Event_active_count_size(m), Pre) >= 0; */
-	/*@ assert \at(normfs_connections_Event_startup_id_size(m), Pre) >= 0; */
-	/*@ assert s + \at(normfs_connections_Event_path_size(m), Pre) + \at(normfs_connections_Event_measurement_size(m), Pre) + \at(normfs_connections_Event_close_reason_size(m), Pre) + \at(normfs_connections_Event_peer_code_size(m), Pre) + \at(normfs_connections_Event_active_count_size(m), Pre) + \at(normfs_connections_Event_startup_id_size(m), Pre) == \at(normfs_connections_Event_tsize(m), Pre); */
+	/*@ assert \at(normfs_connections_Event_startup_offset_size(m), Pre) >= 0; */
+	/*@ assert s + \at(normfs_connections_Event_path_size(m), Pre) + \at(normfs_connections_Event_measurement_size(m), Pre) + \at(normfs_connections_Event_close_reason_size(m), Pre) + \at(normfs_connections_Event_peer_code_size(m), Pre) + \at(normfs_connections_Event_active_count_size(m), Pre) + \at(normfs_connections_Event_startup_offset_size(m), Pre) == \at(normfs_connections_Event_tsize(m), Pre); */
 	/*@ assert s + \at(normfs_connections_Event_path_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
 	/*@ assert m->path != \null ==> normfs_connections_Path_tsize((normfs_connections_Path *)m->path) == \at(normfs_connections_Path_tsize((normfs_connections_Path *)m->path), Pre); */
-	/*@ assert m->path != \null ==> \at(normfs_connections_Event_path_size(m), Pre) == 1 + varint_size(normfs_connections_Path_tsize((normfs_connections_Path *)m->path)) + normfs_connections_Path_tsize((normfs_connections_Path *)m->path); */
+	/*@ assert m->path != \null ==> \at(normfs_connections_Event_path_size(m), Pre) == 2 + varint_size(normfs_connections_Path_tsize((normfs_connections_Path *)m->path)) + normfs_connections_Path_tsize((normfs_connections_Path *)m->path); */
 	/*@ assert m->path != \null && m->measurement != \null ==> \separated(m->path, m->measurement); */
 	/*@ assert m->path != \null ==> &m->path->_size != &m->_size; */
-	/*@ assert m->path != \null ==> &m->path->_size != &m->connection_id.len; */
+	/*@ assert m->path != \null ==> &m->path->_size != &m->monotonic_stamp_ns; */
 	/*@ assert m->path != \null ==> &m->path->_size != &m->local_stamp_ns; */
+	/*@ assert m->path != \null ==> &m->path->_size != &m->app_start_id; */
+	/*@ assert m->path != \null ==> &m->path->_size != &m->connection_id.len; */
 	/*@ assert m->path != \null ==> &m->path->_size != &m->duration_ns; */
 	/*@ assert m->path != \null ==> &m->path->_size != &m->stream_id; */
-	/*@ assert m->path != \null ==> &m->path->_size != &m->startup_id.len; */
+	/*@ assert m->path != \null ==> &m->path->_size != &m->startup_offset.len; */
 	/*@ assert m->path != \null && m->measurement != \null ==> &m->path->_size != &m->measurement->_size; */
 	/*@ assert m->path != \null && m->measurement != \null ==> &m->path->_size != &m->measurement->rtt_ms; */
 	if (m->path != NULL) {
 		size_t _child_size = normfs_connections_Path_size(m->path);
 		/*@ assert _child_size == \at(normfs_connections_Path_tsize((normfs_connections_Path *)m->path), Pre); */
-		s += 1
+		s += 2
 		   + gremlin_varint_size(_child_size)
 		   + _child_size;
 	}
-	/*@ assert \at(m->_size, _A7) == m->_size; */
-	/*@ assert \at(m->connection_id.len, _A7) == m->connection_id.len; */
-	/*@ assert \at(m->local_stamp_ns, _A7) == m->local_stamp_ns; */
-	/*@ assert \at(m->duration_ns, _A7) == m->duration_ns; */
-	/*@ assert \at(m->stream_id, _A7) == m->stream_id; */
-	/*@ assert \at(m->startup_id.len, _A7) == m->startup_id.len; */
-	/*@ assert normfs_connections_Event_nown{_A7,Here}((normfs_connections_Event *)m); */
-	/*@ assert normfs_connections_Event_own{_A7,Here}((normfs_connections_Event *)m); */
+	/*@ assert \at(m->_size, _A9) == m->_size; */
+	/*@ assert \at(m->monotonic_stamp_ns, _A9) == m->monotonic_stamp_ns; */
+	/*@ assert \at(m->local_stamp_ns, _A9) == m->local_stamp_ns; */
+	/*@ assert \at(m->app_start_id, _A9) == m->app_start_id; */
+	/*@ assert \at(m->connection_id.len, _A9) == m->connection_id.len; */
+	/*@ assert \at(m->duration_ns, _A9) == m->duration_ns; */
+	/*@ assert \at(m->stream_id, _A9) == m->stream_id; */
+	/*@ assert \at(m->startup_offset.len, _A9) == m->startup_offset.len; */
+	/*@ assert normfs_connections_Event_nown{_A9,Here}((normfs_connections_Event *)m); */
+	/*@ assert normfs_connections_Event_own{_A9,Here}((normfs_connections_Event *)m); */
 	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
 	/*@ assert m->path != \null ==> normfs_connections_Path_dsame{Pre,Here}((normfs_connections_Path *)m->path); */
 	/*@ assert m->path != \null ==> normfs_connections_Path_sized((normfs_connections_Path *)m->path); */
-	/*@ assert m->measurement != \null ==> \at(m->measurement->_size, _A7) == m->measurement->_size; */
-	/*@ assert m->measurement != \null ==> \at(m->measurement->rtt_ms, _A7) == m->measurement->rtt_ms; */
-	/*@ assert m->measurement != \null ==> normfs_connections_Measurement_nown{_A7,Here}((normfs_connections_Measurement *)m->measurement); */
-	/*@ assert m->measurement != \null ==> normfs_connections_Measurement_own{_A7,Here}((normfs_connections_Measurement *)m->measurement); */
-	/*@ assert m->measurement != \null ==> normfs_connections_Measurement_dsame{_A7,Here}((normfs_connections_Measurement *)m->measurement); */
+	/*@ assert m->measurement != \null ==> \at(m->measurement->_size, _A9) == m->measurement->_size; */
+	/*@ assert m->measurement != \null ==> \at(m->measurement->rtt_ms, _A9) == m->measurement->rtt_ms; */
+	/*@ assert m->measurement != \null ==> normfs_connections_Measurement_nown{_A9,Here}((normfs_connections_Measurement *)m->measurement); */
+	/*@ assert m->measurement != \null ==> normfs_connections_Measurement_own{_A9,Here}((normfs_connections_Measurement *)m->measurement); */
+	/*@ assert m->measurement != \null ==> normfs_connections_Measurement_dsame{_A9,Here}((normfs_connections_Measurement *)m->measurement); */
 	/*@ assert m->measurement != \null ==> normfs_connections_Measurement_dsame{Pre,Here}((normfs_connections_Measurement *)m->measurement); */
 	/*@ assert m->measurement != \null ==> \valid(m->measurement); */
 	/*@ assert m->measurement != \null ==> normfs_connections_Measurement_valid((normfs_connections_Measurement *)m->measurement); */
-	/*@ assert s == \at(s, _A7) + \at(normfs_connections_Event_path_size(m), Pre); */
-	/*@ ghost _A8: ; */
+	/*@ assert s == \at(s, _A9) + \at(normfs_connections_Event_path_size(m), Pre); */
+	/*@ ghost _A10: ; */
 	/*@ assert \at(normfs_connections_Event_close_reason_size(m), Pre) >= 0; */
 	/*@ assert \at(normfs_connections_Event_peer_code_size(m), Pre) >= 0; */
 	/*@ assert \at(normfs_connections_Event_active_count_size(m), Pre) >= 0; */
-	/*@ assert \at(normfs_connections_Event_startup_id_size(m), Pre) >= 0; */
-	/*@ assert s + \at(normfs_connections_Event_measurement_size(m), Pre) + \at(normfs_connections_Event_close_reason_size(m), Pre) + \at(normfs_connections_Event_peer_code_size(m), Pre) + \at(normfs_connections_Event_active_count_size(m), Pre) + \at(normfs_connections_Event_startup_id_size(m), Pre) == \at(normfs_connections_Event_tsize(m), Pre); */
+	/*@ assert \at(normfs_connections_Event_startup_offset_size(m), Pre) >= 0; */
+	/*@ assert s + \at(normfs_connections_Event_measurement_size(m), Pre) + \at(normfs_connections_Event_close_reason_size(m), Pre) + \at(normfs_connections_Event_peer_code_size(m), Pre) + \at(normfs_connections_Event_active_count_size(m), Pre) + \at(normfs_connections_Event_startup_offset_size(m), Pre) == \at(normfs_connections_Event_tsize(m), Pre); */
 	/*@ assert s + \at(normfs_connections_Event_measurement_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
 	/*@ assert m->measurement != \null ==> normfs_connections_Measurement_tsize((normfs_connections_Measurement *)m->measurement) == \at(normfs_connections_Measurement_tsize((normfs_connections_Measurement *)m->measurement), Pre); */
-	/*@ assert m->measurement != \null ==> \at(normfs_connections_Event_measurement_size(m), Pre) == 1 + varint_size(normfs_connections_Measurement_tsize((normfs_connections_Measurement *)m->measurement)) + normfs_connections_Measurement_tsize((normfs_connections_Measurement *)m->measurement); */
+	/*@ assert m->measurement != \null ==> \at(normfs_connections_Event_measurement_size(m), Pre) == 2 + varint_size(normfs_connections_Measurement_tsize((normfs_connections_Measurement *)m->measurement)) + normfs_connections_Measurement_tsize((normfs_connections_Measurement *)m->measurement); */
 	/*@ assert m->measurement != \null && m->path != \null ==> \separated(m->measurement, m->path); */
 	/*@ assert m->measurement != \null ==> &m->measurement->_size != &m->_size; */
-	/*@ assert m->measurement != \null ==> &m->measurement->_size != &m->connection_id.len; */
+	/*@ assert m->measurement != \null ==> &m->measurement->_size != &m->monotonic_stamp_ns; */
 	/*@ assert m->measurement != \null ==> &m->measurement->_size != &m->local_stamp_ns; */
+	/*@ assert m->measurement != \null ==> &m->measurement->_size != &m->app_start_id; */
+	/*@ assert m->measurement != \null ==> &m->measurement->_size != &m->connection_id.len; */
 	/*@ assert m->measurement != \null ==> &m->measurement->_size != &m->duration_ns; */
 	/*@ assert m->measurement != \null ==> &m->measurement->_size != &m->stream_id; */
-	/*@ assert m->measurement != \null ==> &m->measurement->_size != &m->startup_id.len; */
+	/*@ assert m->measurement != \null ==> &m->measurement->_size != &m->startup_offset.len; */
 	/*@ assert m->measurement != \null && m->path != \null ==> &m->measurement->_size != &m->path->_size; */
 	/*@ assert m->measurement != \null && m->path != \null ==> &m->measurement->_size != &m->path->remote.len; */
 	/*@ assert m->measurement != \null && m->path != \null ==> &m->measurement->_size != &m->path->local.len; */
@@ -1487,72 +1531,76 @@ normfs_connections_Event_size(const normfs_connections_Event *m)
 	if (m->measurement != NULL) {
 		size_t _child_size = normfs_connections_Measurement_size(m->measurement);
 		/*@ assert _child_size == \at(normfs_connections_Measurement_tsize((normfs_connections_Measurement *)m->measurement), Pre); */
-		s += 1
+		s += 2
 		   + gremlin_varint_size(_child_size)
 		   + _child_size;
 	}
-	/*@ assert \at(m->_size, _A8) == m->_size; */
-	/*@ assert \at(m->connection_id.len, _A8) == m->connection_id.len; */
-	/*@ assert \at(m->local_stamp_ns, _A8) == m->local_stamp_ns; */
-	/*@ assert \at(m->duration_ns, _A8) == m->duration_ns; */
-	/*@ assert \at(m->stream_id, _A8) == m->stream_id; */
-	/*@ assert \at(m->startup_id.len, _A8) == m->startup_id.len; */
-	/*@ assert normfs_connections_Event_nown{_A8,Here}((normfs_connections_Event *)m); */
-	/*@ assert normfs_connections_Event_own{_A8,Here}((normfs_connections_Event *)m); */
+	/*@ assert \at(m->_size, _A10) == m->_size; */
+	/*@ assert \at(m->monotonic_stamp_ns, _A10) == m->monotonic_stamp_ns; */
+	/*@ assert \at(m->local_stamp_ns, _A10) == m->local_stamp_ns; */
+	/*@ assert \at(m->app_start_id, _A10) == m->app_start_id; */
+	/*@ assert \at(m->connection_id.len, _A10) == m->connection_id.len; */
+	/*@ assert \at(m->duration_ns, _A10) == m->duration_ns; */
+	/*@ assert \at(m->stream_id, _A10) == m->stream_id; */
+	/*@ assert \at(m->startup_offset.len, _A10) == m->startup_offset.len; */
+	/*@ assert normfs_connections_Event_nown{_A10,Here}((normfs_connections_Event *)m); */
+	/*@ assert normfs_connections_Event_own{_A10,Here}((normfs_connections_Event *)m); */
 	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
-	/*@ assert m->path != \null ==> \at(m->path->_size, _A8) == m->path->_size; */
-	/*@ assert m->path != \null ==> \at(m->path->remote.len, _A8) == m->path->remote.len; */
-	/*@ assert m->path != \null ==> \at(m->path->local.len, _A8) == m->path->local.len; */
-	/*@ assert m->path != \null ==> \at(m->path->peer_id.len, _A8) == m->path->peer_id.len; */
-	/*@ assert m->path != \null ==> \at(m->path->local_id.len, _A8) == m->path->local_id.len; */
-	/*@ assert m->path != \null ==> \at(m->path->via.len, _A8) == m->path->via.len; */
-	/*@ assert m->path != \null ==> normfs_connections_Path_nown{_A8,Here}((normfs_connections_Path *)m->path); */
-	/*@ assert m->path != \null ==> normfs_connections_Path_own{_A8,Here}((normfs_connections_Path *)m->path); */
-	/*@ assert m->path != \null ==> normfs_connections_Path_dsame{_A8,Here}((normfs_connections_Path *)m->path); */
+	/*@ assert m->path != \null ==> \at(m->path->_size, _A10) == m->path->_size; */
+	/*@ assert m->path != \null ==> \at(m->path->remote.len, _A10) == m->path->remote.len; */
+	/*@ assert m->path != \null ==> \at(m->path->local.len, _A10) == m->path->local.len; */
+	/*@ assert m->path != \null ==> \at(m->path->peer_id.len, _A10) == m->path->peer_id.len; */
+	/*@ assert m->path != \null ==> \at(m->path->local_id.len, _A10) == m->path->local_id.len; */
+	/*@ assert m->path != \null ==> \at(m->path->via.len, _A10) == m->path->via.len; */
+	/*@ assert m->path != \null ==> normfs_connections_Path_nown{_A10,Here}((normfs_connections_Path *)m->path); */
+	/*@ assert m->path != \null ==> normfs_connections_Path_own{_A10,Here}((normfs_connections_Path *)m->path); */
+	/*@ assert m->path != \null ==> normfs_connections_Path_dsame{_A10,Here}((normfs_connections_Path *)m->path); */
 	/*@ assert m->path != \null ==> normfs_connections_Path_dsame{Pre,Here}((normfs_connections_Path *)m->path); */
-	/*@ assert m->path != \null ==> normfs_connections_Path_csame{_A8,Here}((normfs_connections_Path *)m->path); */
+	/*@ assert m->path != \null ==> normfs_connections_Path_csame{_A10,Here}((normfs_connections_Path *)m->path); */
 	/*@ assert m->path != \null ==> normfs_connections_Path_sized((normfs_connections_Path *)m->path); */
 	/*@ assert m->measurement != \null ==> normfs_connections_Measurement_dsame{Pre,Here}((normfs_connections_Measurement *)m->measurement); */
 	/*@ assert m->measurement != \null ==> normfs_connections_Measurement_sized((normfs_connections_Measurement *)m->measurement); */
-	/*@ assert s == \at(s, _A8) + \at(normfs_connections_Event_measurement_size(m), Pre); */
-	/*@ ghost _A9: ; */
+	/*@ assert s == \at(s, _A10) + \at(normfs_connections_Event_measurement_size(m), Pre); */
+	/*@ ghost _A11: ; */
 	/*@ assert s + \at(normfs_connections_Event_close_reason_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
 	if (m->close_reason != 0) {
-		s += 1
+		s += 2
 		   + gremlin_varint_size(gremlin_enum_wire(m->close_reason));
 	}
-	/*@ assert s == \at(s, _A9) + \at(normfs_connections_Event_close_reason_size(m), Pre); */
-	/*@ ghost _A10: ; */
+	/*@ assert s == \at(s, _A11) + \at(normfs_connections_Event_close_reason_size(m), Pre); */
+	/*@ ghost _A12: ; */
 	/*@ assert s + \at(normfs_connections_Event_peer_code_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
 	if (m->peer_code != 0) {
-		s += 1 + gremlin_varint32_size(m->peer_code);
+		s += 2 + gremlin_varint32_size(m->peer_code);
 	}
-	/*@ assert s == \at(s, _A10) + \at(normfs_connections_Event_peer_code_size(m), Pre); */
-	/*@ ghost _A11: ; */
+	/*@ assert s == \at(s, _A12) + \at(normfs_connections_Event_peer_code_size(m), Pre); */
+	/*@ ghost _A13: ; */
 	/*@ assert s + \at(normfs_connections_Event_active_count_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
 	if (m->active_count != 0) {
-		s += 1 + gremlin_varint32_size(m->active_count);
+		s += 2 + gremlin_varint32_size(m->active_count);
 	}
-	/*@ assert s == \at(s, _A11) + \at(normfs_connections_Event_active_count_size(m), Pre); */
-	/*@ ghost _A12: ; */
-	/*@ assert s + \at(normfs_connections_Event_startup_id_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
-	if (m->startup_id.len > 0) {
-		s += 1
-		   + gremlin_varint_size(m->startup_id.len)
-		   + m->startup_id.len;
+	/*@ assert s == \at(s, _A13) + \at(normfs_connections_Event_active_count_size(m), Pre); */
+	/*@ ghost _A14: ; */
+	/*@ assert s + \at(normfs_connections_Event_startup_offset_size(m), Pre) <= \at(normfs_connections_Event_tsize(m), Pre); */
+	if (m->startup_offset.len > 0) {
+		s += 2
+		   + gremlin_varint_size(m->startup_offset.len)
+		   + m->startup_offset.len;
 	}
-	/*@ assert s == \at(s, _A12) + \at(normfs_connections_Event_startup_id_size(m), Pre); */
+	/*@ assert s == \at(s, _A14) + \at(normfs_connections_Event_startup_offset_size(m), Pre); */
 	/*@ assert s == \at(normfs_connections_Event_tsize(m), Pre); */
 	/*@ assert normfs_connections_Event_dsame{Pre,Here}(m); */
 	/*@ assert m->path != \null ==> \separated(m, m->path); */
 	/*@ assert m->measurement != \null ==> \separated(m, m->measurement); */
 	/*@ ghost _Aw: ; */
 	((normfs_connections_Event *)m)->_size = s;
-	/*@ assert \at(m->connection_id.len, _Aw) == m->connection_id.len; */
+	/*@ assert \at(m->monotonic_stamp_ns, _Aw) == m->monotonic_stamp_ns; */
 	/*@ assert \at(m->local_stamp_ns, _Aw) == m->local_stamp_ns; */
+	/*@ assert \at(m->app_start_id, _Aw) == m->app_start_id; */
+	/*@ assert \at(m->connection_id.len, _Aw) == m->connection_id.len; */
 	/*@ assert \at(m->duration_ns, _Aw) == m->duration_ns; */
 	/*@ assert \at(m->stream_id, _Aw) == m->stream_id; */
-	/*@ assert \at(m->startup_id.len, _Aw) == m->startup_id.len; */
+	/*@ assert \at(m->startup_offset.len, _Aw) == m->startup_offset.len; */
 	/*@ assert normfs_connections_Event_nown{_Aw,Here}((normfs_connections_Event *)m); */
 	/*@ assert normfs_connections_Event_own{_Aw,Here}((normfs_connections_Event *)m); */
 	/*@ assert m->path != \null ==> \at(m->path->_size, _Aw) == m->path->_size; */
@@ -1582,6 +1630,63 @@ normfs_connections_Event_size(const normfs_connections_Event *m)
 }
 
 /*@ requires normfs_connections_Event_valid(m) && normfs_connections_Event_sized(m);
+    requires _off + normfs_connections_Event_monotonic_stamp_ns_size(m) <= 0x7fffffffffffffff;
+    requires normfs_connections_Event_monotonic_stamp_ns_size(m) == 0 || \valid(_buf + (_off .. _off + normfs_connections_Event_monotonic_stamp_ns_size(m) - 1));
+    requires normfs_connections_Event_bufsep(m, _buf, _off, _off + normfs_connections_Event_monotonic_stamp_ns_size(m) - 1);
+    assigns _buf[_off .. _off + normfs_connections_Event_monotonic_stamp_ns_size(m) - 1];
+    ensures \result == \old(_off + normfs_connections_Event_monotonic_stamp_ns_size(m));
+*/
+static inline __attribute__((always_inline)) size_t
+normfs_connections_Event_encode_monotonic_stamp_ns_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
+{
+	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
+	/*@ ghost _A0: ; */
+	if (m->monotonic_stamp_ns != 0) {
+		_off = gremlin_varint32_encode_at(_buf, _off, 8u);
+		_off = gremlin_varint_encode_at(_buf, _off, m->monotonic_stamp_ns);
+	}
+	return _off;
+}
+
+/*@ requires normfs_connections_Event_valid(m) && normfs_connections_Event_sized(m);
+    requires _off + normfs_connections_Event_local_stamp_ns_size(m) <= 0x7fffffffffffffff;
+    requires normfs_connections_Event_local_stamp_ns_size(m) == 0 || \valid(_buf + (_off .. _off + normfs_connections_Event_local_stamp_ns_size(m) - 1));
+    requires normfs_connections_Event_bufsep(m, _buf, _off, _off + normfs_connections_Event_local_stamp_ns_size(m) - 1);
+    assigns _buf[_off .. _off + normfs_connections_Event_local_stamp_ns_size(m) - 1];
+    ensures \result == \old(_off + normfs_connections_Event_local_stamp_ns_size(m));
+*/
+static inline __attribute__((always_inline)) size_t
+normfs_connections_Event_encode_local_stamp_ns_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
+{
+	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
+	/*@ ghost _A1: ; */
+	if (m->local_stamp_ns != 0) {
+		_off = gremlin_varint32_encode_at(_buf, _off, 16u);
+		_off = gremlin_varint_encode_at(_buf, _off, m->local_stamp_ns);
+	}
+	return _off;
+}
+
+/*@ requires normfs_connections_Event_valid(m) && normfs_connections_Event_sized(m);
+    requires _off + normfs_connections_Event_app_start_id_size(m) <= 0x7fffffffffffffff;
+    requires normfs_connections_Event_app_start_id_size(m) == 0 || \valid(_buf + (_off .. _off + normfs_connections_Event_app_start_id_size(m) - 1));
+    requires normfs_connections_Event_bufsep(m, _buf, _off, _off + normfs_connections_Event_app_start_id_size(m) - 1);
+    assigns _buf[_off .. _off + normfs_connections_Event_app_start_id_size(m) - 1];
+    ensures \result == \old(_off + normfs_connections_Event_app_start_id_size(m));
+*/
+static inline __attribute__((always_inline)) size_t
+normfs_connections_Event_encode_app_start_id_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
+{
+	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
+	/*@ ghost _A2: ; */
+	if (m->app_start_id != 0) {
+		_off = gremlin_varint32_encode_at(_buf, _off, 24u);
+		_off = gremlin_varint_encode_at(_buf, _off, m->app_start_id);
+	}
+	return _off;
+}
+
+/*@ requires normfs_connections_Event_valid(m) && normfs_connections_Event_sized(m);
     requires _off + normfs_connections_Event_kind_size(m) <= 0x7fffffffffffffff;
     requires normfs_connections_Event_kind_size(m) == 0 || \valid(_buf + (_off .. _off + normfs_connections_Event_kind_size(m) - 1));
     requires normfs_connections_Event_bufsep(m, _buf, _off, _off + normfs_connections_Event_kind_size(m) - 1);
@@ -1592,9 +1697,9 @@ static inline __attribute__((always_inline)) size_t
 normfs_connections_Event_encode_kind_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
 {
 	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
-	/*@ ghost _A0: ; */
+	/*@ ghost _A3: ; */
 	if (m->kind != 0) {
-		_off = gremlin_varint32_encode_at(_buf, _off, 8u);
+		_off = gremlin_varint32_encode_at(_buf, _off, 80u);
 		_off = gremlin_varint_encode_at(_buf, _off, gremlin_enum_wire(m->kind));
 	}
 	return _off;
@@ -1611,30 +1716,11 @@ static inline __attribute__((always_inline)) size_t
 normfs_connections_Event_encode_connection_id_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
 {
 	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
-	/*@ ghost _A1: ; */
+	/*@ ghost _A4: ; */
 	if (m->connection_id.len > 0) {
-		_off = gremlin_varint32_encode_at(_buf, _off, 18u);
+		_off = gremlin_varint32_encode_at(_buf, _off, 90u);
 		_off = gremlin_varint_encode_at(_buf, _off, m->connection_id.len);
 		_off = gremlin_write_bytes_at(_buf, _off, m->connection_id.data, m->connection_id.len);
-	}
-	return _off;
-}
-
-/*@ requires normfs_connections_Event_valid(m) && normfs_connections_Event_sized(m);
-    requires _off + normfs_connections_Event_local_stamp_ns_size(m) <= 0x7fffffffffffffff;
-    requires normfs_connections_Event_local_stamp_ns_size(m) == 0 || \valid(_buf + (_off .. _off + normfs_connections_Event_local_stamp_ns_size(m) - 1));
-    requires normfs_connections_Event_bufsep(m, _buf, _off, _off + normfs_connections_Event_local_stamp_ns_size(m) - 1);
-    assigns _buf[_off .. _off + normfs_connections_Event_local_stamp_ns_size(m) - 1];
-    ensures \result == \old(_off + normfs_connections_Event_local_stamp_ns_size(m));
-*/
-static inline __attribute__((always_inline)) size_t
-normfs_connections_Event_encode_local_stamp_ns_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
-{
-	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
-	/*@ ghost _A2: ; */
-	if (m->local_stamp_ns != 0) {
-		_off = gremlin_varint32_encode_at(_buf, _off, 24u);
-		_off = gremlin_varint_encode_at(_buf, _off, m->local_stamp_ns);
 	}
 	return _off;
 }
@@ -1650,9 +1736,9 @@ static inline __attribute__((always_inline)) size_t
 normfs_connections_Event_encode_duration_ns_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
 {
 	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
-	/*@ ghost _A3: ; */
+	/*@ ghost _A5: ; */
 	if (m->duration_ns != 0) {
-		_off = gremlin_varint32_encode_at(_buf, _off, 32u);
+		_off = gremlin_varint32_encode_at(_buf, _off, 96u);
 		_off = gremlin_varint_encode_at(_buf, _off, m->duration_ns);
 	}
 	return _off;
@@ -1669,9 +1755,9 @@ static inline __attribute__((always_inline)) size_t
 normfs_connections_Event_encode_service_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
 {
 	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
-	/*@ ghost _A4: ; */
+	/*@ ghost _A6: ; */
 	if (m->service != 0) {
-		_off = gremlin_varint32_encode_at(_buf, _off, 40u);
+		_off = gremlin_varint32_encode_at(_buf, _off, 104u);
 		_off = gremlin_varint_encode_at(_buf, _off, gremlin_enum_wire(m->service));
 	}
 	return _off;
@@ -1688,9 +1774,9 @@ static inline __attribute__((always_inline)) size_t
 normfs_connections_Event_encode_stream_id_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
 {
 	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
-	/*@ ghost _A5: ; */
+	/*@ ghost _A7: ; */
 	if (m->stream_id != 0) {
-		_off = gremlin_varint32_encode_at(_buf, _off, 48u);
+		_off = gremlin_varint32_encode_at(_buf, _off, 112u);
 		_off = gremlin_varint_encode_at(_buf, _off, m->stream_id);
 	}
 	return _off;
@@ -1707,9 +1793,9 @@ static inline __attribute__((always_inline)) size_t
 normfs_connections_Event_encode_virtual_port_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
 {
 	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
-	/*@ ghost _A6: ; */
+	/*@ ghost _A8: ; */
 	if (m->virtual_port != 0) {
-		_off = gremlin_varint32_encode_at(_buf, _off, 56u);
+		_off = gremlin_varint32_encode_at(_buf, _off, 120u);
 		_off = gremlin_varint32_encode_at(_buf, _off, m->virtual_port);
 	}
 	return _off;
@@ -1726,14 +1812,14 @@ static inline __attribute__((always_inline)) size_t
 normfs_connections_Event_encode_path_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
 {
 	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
-	/*@ ghost _A7: ; */
+	/*@ ghost _A9: ; */
 	/*@ assert m->path != \null ==> normfs_connections_Path_valid((normfs_connections_Path *)m->path) && normfs_connections_Path_sized((normfs_connections_Path *)m->path); */
-	/*@ assert m->path != \null ==> normfs_connections_Event_path_size(m) == 1 + varint_size(m->path->_size) + m->path->_size; */
+	/*@ assert m->path != \null ==> normfs_connections_Event_path_size(m) == 2 + varint_size(m->path->_size) + m->path->_size; */
 	/*@ assert m->path != \null ==> normfs_connections_Path_bufsep((normfs_connections_Path *)m->path, _buf, _off, _off + normfs_connections_Event_path_size(m) - 1); */
 	if (m->path != NULL) {
-		_off = gremlin_varint32_encode_at(_buf, _off, 66u);
+		_off = gremlin_varint32_encode_at(_buf, _off, 130u);
 		_off = gremlin_varint_encode_at(_buf, _off, normfs_connections_Path_cached_size(m->path));
-		/*@ assert _off == \at(_off, _A7) + 1 + varint_size(m->path->_size); */
+		/*@ assert _off == \at(_off, _A9) + 2 + varint_size(m->path->_size); */
 		/*@ assert _off + m->path->_size <= \at(_off, Pre) + \at(normfs_connections_Event_path_size(m), Pre); */
 		/*@ assert normfs_connections_Path_bufsep((normfs_connections_Path *)m->path, _buf, _off, _off + m->path->_size - 1); */
 		_off = normfs_connections_Path_encode_at(m->path, _buf, _off);
@@ -1752,14 +1838,14 @@ static inline __attribute__((always_inline)) size_t
 normfs_connections_Event_encode_measurement_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
 {
 	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
-	/*@ ghost _A8: ; */
+	/*@ ghost _A10: ; */
 	/*@ assert m->measurement != \null ==> normfs_connections_Measurement_valid((normfs_connections_Measurement *)m->measurement) && normfs_connections_Measurement_sized((normfs_connections_Measurement *)m->measurement); */
-	/*@ assert m->measurement != \null ==> normfs_connections_Event_measurement_size(m) == 1 + varint_size(m->measurement->_size) + m->measurement->_size; */
+	/*@ assert m->measurement != \null ==> normfs_connections_Event_measurement_size(m) == 2 + varint_size(m->measurement->_size) + m->measurement->_size; */
 	/*@ assert m->measurement != \null ==> normfs_connections_Measurement_bufsep((normfs_connections_Measurement *)m->measurement, _buf, _off, _off + normfs_connections_Event_measurement_size(m) - 1); */
 	if (m->measurement != NULL) {
-		_off = gremlin_varint32_encode_at(_buf, _off, 74u);
+		_off = gremlin_varint32_encode_at(_buf, _off, 138u);
 		_off = gremlin_varint_encode_at(_buf, _off, normfs_connections_Measurement_cached_size(m->measurement));
-		/*@ assert _off == \at(_off, _A8) + 1 + varint_size(m->measurement->_size); */
+		/*@ assert _off == \at(_off, _A10) + 2 + varint_size(m->measurement->_size); */
 		/*@ assert _off + m->measurement->_size <= \at(_off, Pre) + \at(normfs_connections_Event_measurement_size(m), Pre); */
 		/*@ assert normfs_connections_Measurement_bufsep((normfs_connections_Measurement *)m->measurement, _buf, _off, _off + m->measurement->_size - 1); */
 		_off = normfs_connections_Measurement_encode_at(m->measurement, _buf, _off);
@@ -1778,9 +1864,9 @@ static inline __attribute__((always_inline)) size_t
 normfs_connections_Event_encode_close_reason_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
 {
 	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
-	/*@ ghost _A9: ; */
+	/*@ ghost _A11: ; */
 	if (m->close_reason != 0) {
-		_off = gremlin_varint32_encode_at(_buf, _off, 80u);
+		_off = gremlin_varint32_encode_at(_buf, _off, 144u);
 		_off = gremlin_varint_encode_at(_buf, _off, gremlin_enum_wire(m->close_reason));
 	}
 	return _off;
@@ -1797,9 +1883,9 @@ static inline __attribute__((always_inline)) size_t
 normfs_connections_Event_encode_peer_code_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
 {
 	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
-	/*@ ghost _A10: ; */
+	/*@ ghost _A12: ; */
 	if (m->peer_code != 0) {
-		_off = gremlin_varint32_encode_at(_buf, _off, 88u);
+		_off = gremlin_varint32_encode_at(_buf, _off, 152u);
 		_off = gremlin_varint32_encode_at(_buf, _off, m->peer_code);
 	}
 	return _off;
@@ -1816,30 +1902,30 @@ static inline __attribute__((always_inline)) size_t
 normfs_connections_Event_encode_active_count_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
 {
 	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
-	/*@ ghost _A11: ; */
+	/*@ ghost _A13: ; */
 	if (m->active_count != 0) {
-		_off = gremlin_varint32_encode_at(_buf, _off, 96u);
+		_off = gremlin_varint32_encode_at(_buf, _off, 160u);
 		_off = gremlin_varint32_encode_at(_buf, _off, m->active_count);
 	}
 	return _off;
 }
 
 /*@ requires normfs_connections_Event_valid(m) && normfs_connections_Event_sized(m);
-    requires _off + normfs_connections_Event_startup_id_size(m) <= 0x7fffffffffffffff;
-    requires normfs_connections_Event_startup_id_size(m) == 0 || \valid(_buf + (_off .. _off + normfs_connections_Event_startup_id_size(m) - 1));
-    requires normfs_connections_Event_bufsep(m, _buf, _off, _off + normfs_connections_Event_startup_id_size(m) - 1);
-    assigns _buf[_off .. _off + normfs_connections_Event_startup_id_size(m) - 1];
-    ensures \result == \old(_off + normfs_connections_Event_startup_id_size(m));
+    requires _off + normfs_connections_Event_startup_offset_size(m) <= 0x7fffffffffffffff;
+    requires normfs_connections_Event_startup_offset_size(m) == 0 || \valid(_buf + (_off .. _off + normfs_connections_Event_startup_offset_size(m) - 1));
+    requires normfs_connections_Event_bufsep(m, _buf, _off, _off + normfs_connections_Event_startup_offset_size(m) - 1);
+    assigns _buf[_off .. _off + normfs_connections_Event_startup_offset_size(m) - 1];
+    ensures \result == \old(_off + normfs_connections_Event_startup_offset_size(m));
 */
 static inline __attribute__((always_inline)) size_t
-normfs_connections_Event_encode_startup_id_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
+normfs_connections_Event_encode_startup_offset_at(const normfs_connections_Event *m, uint8_t * __restrict__ _buf, size_t _off)
 {
 	/*@ ghost normfs_connections_Event_tsize_nonneg((normfs_connections_Event *)m); */
-	/*@ ghost _A12: ; */
-	if (m->startup_id.len > 0) {
-		_off = gremlin_varint32_encode_at(_buf, _off, 106u);
-		_off = gremlin_varint_encode_at(_buf, _off, m->startup_id.len);
-		_off = gremlin_write_bytes_at(_buf, _off, m->startup_id.data, m->startup_id.len);
+	/*@ ghost _A14: ; */
+	if (m->startup_offset.len > 0) {
+		_off = gremlin_varint32_encode_at(_buf, _off, 170u);
+		_off = gremlin_varint_encode_at(_buf, _off, m->startup_offset.len);
+		_off = gremlin_write_bytes_at(_buf, _off, m->startup_offset.data, m->startup_offset.len);
 	}
 	return _off;
 }
@@ -1858,80 +1944,90 @@ normfs_connections_Event_encode_at(const normfs_connections_Event *m, uint8_t * 
 	/*@ ghost _A0: ; */
 	/*@ assert (m->path != \null ==> normfs_connections_Path_valid((normfs_connections_Path *)m->path)); */
 	/*@ assert (m->measurement != \null ==> normfs_connections_Measurement_valid((normfs_connections_Measurement *)m->measurement)); */
-	/*@ assert _off + \at(normfs_connections_Event_kind_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
-	_off = normfs_connections_Event_encode_kind_at(m, _buf, _off);
-	/*@ assert _off == \at(_off, _A0) + \at(normfs_connections_Event_kind_size(m), Pre); */
+	/*@ assert _off + \at(normfs_connections_Event_monotonic_stamp_ns_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
+	_off = normfs_connections_Event_encode_monotonic_stamp_ns_at(m, _buf, _off);
+	/*@ assert _off == \at(_off, _A0) + \at(normfs_connections_Event_monotonic_stamp_ns_size(m), Pre); */
 	/*@ ghost _A1: ; */
-	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
-	/*@ assert _off + \at(normfs_connections_Event_connection_id_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
-	_off = normfs_connections_Event_encode_connection_id_at(m, _buf, _off);
-	/*@ assert _off == \at(_off, _A1) + \at(normfs_connections_Event_connection_id_size(m), Pre); */
-	/*@ ghost _A2: ; */
 	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
 	/*@ assert _off + \at(normfs_connections_Event_local_stamp_ns_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
 	_off = normfs_connections_Event_encode_local_stamp_ns_at(m, _buf, _off);
-	/*@ assert _off == \at(_off, _A2) + \at(normfs_connections_Event_local_stamp_ns_size(m), Pre); */
+	/*@ assert _off == \at(_off, _A1) + \at(normfs_connections_Event_local_stamp_ns_size(m), Pre); */
+	/*@ ghost _A2: ; */
+	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
+	/*@ assert _off + \at(normfs_connections_Event_app_start_id_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
+	_off = normfs_connections_Event_encode_app_start_id_at(m, _buf, _off);
+	/*@ assert _off == \at(_off, _A2) + \at(normfs_connections_Event_app_start_id_size(m), Pre); */
 	/*@ ghost _A3: ; */
+	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
+	/*@ assert _off + \at(normfs_connections_Event_kind_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
+	_off = normfs_connections_Event_encode_kind_at(m, _buf, _off);
+	/*@ assert _off == \at(_off, _A3) + \at(normfs_connections_Event_kind_size(m), Pre); */
+	/*@ ghost _A4: ; */
+	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
+	/*@ assert _off + \at(normfs_connections_Event_connection_id_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
+	_off = normfs_connections_Event_encode_connection_id_at(m, _buf, _off);
+	/*@ assert _off == \at(_off, _A4) + \at(normfs_connections_Event_connection_id_size(m), Pre); */
+	/*@ ghost _A5: ; */
 	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
 	/*@ assert _off + \at(normfs_connections_Event_duration_ns_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
 	_off = normfs_connections_Event_encode_duration_ns_at(m, _buf, _off);
-	/*@ assert _off == \at(_off, _A3) + \at(normfs_connections_Event_duration_ns_size(m), Pre); */
-	/*@ ghost _A4: ; */
+	/*@ assert _off == \at(_off, _A5) + \at(normfs_connections_Event_duration_ns_size(m), Pre); */
+	/*@ ghost _A6: ; */
 	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
 	/*@ assert _off + \at(normfs_connections_Event_service_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
 	_off = normfs_connections_Event_encode_service_at(m, _buf, _off);
-	/*@ assert _off == \at(_off, _A4) + \at(normfs_connections_Event_service_size(m), Pre); */
-	/*@ ghost _A5: ; */
+	/*@ assert _off == \at(_off, _A6) + \at(normfs_connections_Event_service_size(m), Pre); */
+	/*@ ghost _A7: ; */
 	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
 	/*@ assert _off + \at(normfs_connections_Event_stream_id_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
 	_off = normfs_connections_Event_encode_stream_id_at(m, _buf, _off);
-	/*@ assert _off == \at(_off, _A5) + \at(normfs_connections_Event_stream_id_size(m), Pre); */
-	/*@ ghost _A6: ; */
+	/*@ assert _off == \at(_off, _A7) + \at(normfs_connections_Event_stream_id_size(m), Pre); */
+	/*@ ghost _A8: ; */
 	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
 	/*@ assert _off + \at(normfs_connections_Event_virtual_port_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
 	_off = normfs_connections_Event_encode_virtual_port_at(m, _buf, _off);
-	/*@ assert _off == \at(_off, _A6) + \at(normfs_connections_Event_virtual_port_size(m), Pre); */
-	/*@ ghost _A7: ; */
+	/*@ assert _off == \at(_off, _A8) + \at(normfs_connections_Event_virtual_port_size(m), Pre); */
+	/*@ ghost _A9: ; */
 	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
 	/*@ assert \at(normfs_connections_Event_measurement_size(m), Pre) >= 0; */
 	/*@ assert \at(normfs_connections_Event_close_reason_size(m), Pre) >= 0; */
 	/*@ assert \at(normfs_connections_Event_peer_code_size(m), Pre) >= 0; */
 	/*@ assert \at(normfs_connections_Event_active_count_size(m), Pre) >= 0; */
-	/*@ assert \at(normfs_connections_Event_startup_id_size(m), Pre) >= 0; */
-	/*@ assert _off + \at(normfs_connections_Event_path_size(m), Pre) + \at(normfs_connections_Event_measurement_size(m), Pre) + \at(normfs_connections_Event_close_reason_size(m), Pre) + \at(normfs_connections_Event_peer_code_size(m), Pre) + \at(normfs_connections_Event_active_count_size(m), Pre) + \at(normfs_connections_Event_startup_id_size(m), Pre) == \at(_off, Pre) + \at(m->_size, Pre); */
+	/*@ assert \at(normfs_connections_Event_startup_offset_size(m), Pre) >= 0; */
+	/*@ assert _off + \at(normfs_connections_Event_path_size(m), Pre) + \at(normfs_connections_Event_measurement_size(m), Pre) + \at(normfs_connections_Event_close_reason_size(m), Pre) + \at(normfs_connections_Event_peer_code_size(m), Pre) + \at(normfs_connections_Event_active_count_size(m), Pre) + \at(normfs_connections_Event_startup_offset_size(m), Pre) == \at(_off, Pre) + \at(m->_size, Pre); */
 	/*@ assert _off + \at(normfs_connections_Event_path_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
 	_off = normfs_connections_Event_encode_path_at(m, _buf, _off);
-	/*@ assert _off == \at(_off, _A7) + \at(normfs_connections_Event_path_size(m), Pre); */
-	/*@ ghost _A8: ; */
+	/*@ assert _off == \at(_off, _A9) + \at(normfs_connections_Event_path_size(m), Pre); */
+	/*@ ghost _A10: ; */
 	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
 	/*@ assert \at(normfs_connections_Event_close_reason_size(m), Pre) >= 0; */
 	/*@ assert \at(normfs_connections_Event_peer_code_size(m), Pre) >= 0; */
 	/*@ assert \at(normfs_connections_Event_active_count_size(m), Pre) >= 0; */
-	/*@ assert \at(normfs_connections_Event_startup_id_size(m), Pre) >= 0; */
-	/*@ assert _off + \at(normfs_connections_Event_measurement_size(m), Pre) + \at(normfs_connections_Event_close_reason_size(m), Pre) + \at(normfs_connections_Event_peer_code_size(m), Pre) + \at(normfs_connections_Event_active_count_size(m), Pre) + \at(normfs_connections_Event_startup_id_size(m), Pre) == \at(_off, Pre) + \at(m->_size, Pre); */
+	/*@ assert \at(normfs_connections_Event_startup_offset_size(m), Pre) >= 0; */
+	/*@ assert _off + \at(normfs_connections_Event_measurement_size(m), Pre) + \at(normfs_connections_Event_close_reason_size(m), Pre) + \at(normfs_connections_Event_peer_code_size(m), Pre) + \at(normfs_connections_Event_active_count_size(m), Pre) + \at(normfs_connections_Event_startup_offset_size(m), Pre) == \at(_off, Pre) + \at(m->_size, Pre); */
 	/*@ assert _off + \at(normfs_connections_Event_measurement_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
 	_off = normfs_connections_Event_encode_measurement_at(m, _buf, _off);
-	/*@ assert _off == \at(_off, _A8) + \at(normfs_connections_Event_measurement_size(m), Pre); */
-	/*@ ghost _A9: ; */
+	/*@ assert _off == \at(_off, _A10) + \at(normfs_connections_Event_measurement_size(m), Pre); */
+	/*@ ghost _A11: ; */
 	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
 	/*@ assert _off + \at(normfs_connections_Event_close_reason_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
 	_off = normfs_connections_Event_encode_close_reason_at(m, _buf, _off);
-	/*@ assert _off == \at(_off, _A9) + \at(normfs_connections_Event_close_reason_size(m), Pre); */
-	/*@ ghost _A10: ; */
+	/*@ assert _off == \at(_off, _A11) + \at(normfs_connections_Event_close_reason_size(m), Pre); */
+	/*@ ghost _A12: ; */
 	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
 	/*@ assert _off + \at(normfs_connections_Event_peer_code_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
 	_off = normfs_connections_Event_encode_peer_code_at(m, _buf, _off);
-	/*@ assert _off == \at(_off, _A10) + \at(normfs_connections_Event_peer_code_size(m), Pre); */
-	/*@ ghost _A11: ; */
+	/*@ assert _off == \at(_off, _A12) + \at(normfs_connections_Event_peer_code_size(m), Pre); */
+	/*@ ghost _A13: ; */
 	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
 	/*@ assert _off + \at(normfs_connections_Event_active_count_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
 	_off = normfs_connections_Event_encode_active_count_at(m, _buf, _off);
-	/*@ assert _off == \at(_off, _A11) + \at(normfs_connections_Event_active_count_size(m), Pre); */
-	/*@ ghost _A12: ; */
+	/*@ assert _off == \at(_off, _A13) + \at(normfs_connections_Event_active_count_size(m), Pre); */
+	/*@ ghost _A14: ; */
 	/*@ assert normfs_connections_Event_own{Pre,Here}(m); */
-	/*@ assert _off + \at(normfs_connections_Event_startup_id_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
-	_off = normfs_connections_Event_encode_startup_id_at(m, _buf, _off);
-	/*@ assert _off == \at(_off, _A12) + \at(normfs_connections_Event_startup_id_size(m), Pre); */
+	/*@ assert _off + \at(normfs_connections_Event_startup_offset_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
+	_off = normfs_connections_Event_encode_startup_offset_at(m, _buf, _off);
+	/*@ assert _off == \at(_off, _A14) + \at(normfs_connections_Event_startup_offset_size(m), Pre); */
 	/*@ assert _off == \at(_off, Pre) + \at(normfs_connections_Event_tsize(m), Pre); */
 	return _off;
 }
@@ -1955,9 +2051,11 @@ typedef struct normfs_connections_Event_reader {
 	const uint8_t	*src;
 	size_t		 src_len;
 	struct {
+		unsigned	monotonic_stamp_ns : 1;
+		unsigned	local_stamp_ns : 1;
+		unsigned	app_start_id : 1;
 		unsigned	kind : 1;
 		unsigned	connection_id : 1;
-		unsigned	local_stamp_ns : 1;
 		unsigned	duration_ns : 1;
 		unsigned	service : 1;
 		unsigned	stream_id : 1;
@@ -1967,11 +2065,13 @@ typedef struct normfs_connections_Event_reader {
 		unsigned	close_reason : 1;
 		unsigned	peer_code : 1;
 		unsigned	active_count : 1;
-		unsigned	startup_id : 1;
+		unsigned	startup_offset : 1;
 	} _has;
+	uint64_t	monotonic_stamp_ns;
+	uint64_t	local_stamp_ns;
+	uint64_t	app_start_id;
 	normfs_connections_Kind	kind;
 	struct gremlin_bytes	connection_id;
-	uint64_t	local_stamp_ns;
 	uint64_t	duration_ns;
 	normfs_connections_Service	service;
 	uint64_t	stream_id;
@@ -1981,14 +2081,14 @@ typedef struct normfs_connections_Event_reader {
 	normfs_connections_CloseReason	close_reason;
 	uint32_t	peer_code;
 	uint32_t	active_count;
-	struct gremlin_bytes	startup_id;
+	struct gremlin_bytes	startup_offset;
 } normfs_connections_Event_reader;
 
 /*@ predicate normfs_connections_Event_reader_spans{L}(normfs_connections_Event_reader *r, uint8_t *s, integer n) =
       (r->_has.connection_id ==> gremlin_span_at((uint8_t *)r->connection_id.data, r->connection_id.len, s, n)) &&
       (r->_has.path ==> gremlin_span_at((uint8_t *)r->path.data, r->path.len, s, n)) &&
       (r->_has.measurement ==> gremlin_span_at((uint8_t *)r->measurement.data, r->measurement.len, s, n)) &&
-      (r->_has.startup_id ==> gremlin_span_at((uint8_t *)r->startup_id.data, r->startup_id.len, s, n));
+      (r->_has.startup_offset ==> gremlin_span_at((uint8_t *)r->startup_offset.data, r->startup_offset.len, s, n));
 */
 
 /*@ predicate normfs_connections_Event_reader_ok{L}(normfs_connections_Event_reader *r, integer n) =
@@ -2028,11 +2128,38 @@ normfs_connections_Event_reader_init(normfs_connections_Event_reader *r, const u
 				gremlin_varint_decode(src + offset, len - offset);
 			if (d.error != GREMLIN_OK) return d.error;
 			offset += d.consumed;
+			r->monotonic_stamp_ns = d.value;
+			r->_has.monotonic_stamp_ns = true;
+			continue;
+		}
+		if (t.value == 16u /* field 2, GREMLIN_WIRE_VARINT */) {
+			struct gremlin_varint_decode_result d =
+				gremlin_varint_decode(src + offset, len - offset);
+			if (d.error != GREMLIN_OK) return d.error;
+			offset += d.consumed;
+			r->local_stamp_ns = d.value;
+			r->_has.local_stamp_ns = true;
+			continue;
+		}
+		if (t.value == 24u /* field 3, GREMLIN_WIRE_VARINT */) {
+			struct gremlin_varint_decode_result d =
+				gremlin_varint_decode(src + offset, len - offset);
+			if (d.error != GREMLIN_OK) return d.error;
+			offset += d.consumed;
+			r->app_start_id = d.value;
+			r->_has.app_start_id = true;
+			continue;
+		}
+		if (t.value == 80u /* field 10, GREMLIN_WIRE_VARINT */) {
+			struct gremlin_varint_decode_result d =
+				gremlin_varint_decode(src + offset, len - offset);
+			if (d.error != GREMLIN_OK) return d.error;
+			offset += d.consumed;
 			r->kind = (normfs_connections_Kind)(int32_t)(uint32_t)d.value;
 			r->_has.kind = 1;
 			continue;
 		}
-		if (t.value == 18u /* field 2, GREMLIN_WIRE_LEN_PREFIX */) {
+		if (t.value == 90u /* field 11, GREMLIN_WIRE_LEN_PREFIX */) {
 			struct gremlin_bytes_decode_result d =
 				gremlin_bytes_decode_at(src, offset, len);
 			if (d.error != GREMLIN_OK) return d.error;
@@ -2043,16 +2170,7 @@ normfs_connections_Event_reader_init(normfs_connections_Event_reader *r, const u
 			r->_has.connection_id = 1;
 			continue;
 		}
-		if (t.value == 24u /* field 3, GREMLIN_WIRE_VARINT */) {
-			struct gremlin_varint_decode_result d =
-				gremlin_varint_decode(src + offset, len - offset);
-			if (d.error != GREMLIN_OK) return d.error;
-			offset += d.consumed;
-			r->local_stamp_ns = d.value;
-			r->_has.local_stamp_ns = true;
-			continue;
-		}
-		if (t.value == 32u /* field 4, GREMLIN_WIRE_VARINT */) {
+		if (t.value == 96u /* field 12, GREMLIN_WIRE_VARINT */) {
 			struct gremlin_varint_decode_result d =
 				gremlin_varint_decode(src + offset, len - offset);
 			if (d.error != GREMLIN_OK) return d.error;
@@ -2061,7 +2179,7 @@ normfs_connections_Event_reader_init(normfs_connections_Event_reader *r, const u
 			r->_has.duration_ns = true;
 			continue;
 		}
-		if (t.value == 40u /* field 5, GREMLIN_WIRE_VARINT */) {
+		if (t.value == 104u /* field 13, GREMLIN_WIRE_VARINT */) {
 			struct gremlin_varint_decode_result d =
 				gremlin_varint_decode(src + offset, len - offset);
 			if (d.error != GREMLIN_OK) return d.error;
@@ -2070,7 +2188,7 @@ normfs_connections_Event_reader_init(normfs_connections_Event_reader *r, const u
 			r->_has.service = 1;
 			continue;
 		}
-		if (t.value == 48u /* field 6, GREMLIN_WIRE_VARINT */) {
+		if (t.value == 112u /* field 14, GREMLIN_WIRE_VARINT */) {
 			struct gremlin_varint_decode_result d =
 				gremlin_varint_decode(src + offset, len - offset);
 			if (d.error != GREMLIN_OK) return d.error;
@@ -2079,7 +2197,7 @@ normfs_connections_Event_reader_init(normfs_connections_Event_reader *r, const u
 			r->_has.stream_id = true;
 			continue;
 		}
-		if (t.value == 56u /* field 7, GREMLIN_WIRE_VARINT */) {
+		if (t.value == 120u /* field 15, GREMLIN_WIRE_VARINT */) {
 			struct gremlin_varint32_decode_result d =
 				gremlin_varint32_decode(src + offset, len - offset);
 			if (d.error != GREMLIN_OK) return d.error;
@@ -2088,7 +2206,7 @@ normfs_connections_Event_reader_init(normfs_connections_Event_reader *r, const u
 			r->_has.virtual_port = true;
 			continue;
 		}
-		if (t.value == 66u /* field 8, GREMLIN_WIRE_LEN_PREFIX */) {
+		if (t.value == 130u /* field 16, GREMLIN_WIRE_LEN_PREFIX */) {
 			struct gremlin_bytes_decode_result d =
 				gremlin_bytes_decode_at(src, offset, len);
 			if (d.error != GREMLIN_OK) return d.error;
@@ -2099,7 +2217,7 @@ normfs_connections_Event_reader_init(normfs_connections_Event_reader *r, const u
 			r->_has.path = 1;
 			continue;
 		}
-		if (t.value == 74u /* field 9, GREMLIN_WIRE_LEN_PREFIX */) {
+		if (t.value == 138u /* field 17, GREMLIN_WIRE_LEN_PREFIX */) {
 			struct gremlin_bytes_decode_result d =
 				gremlin_bytes_decode_at(src, offset, len);
 			if (d.error != GREMLIN_OK) return d.error;
@@ -2110,7 +2228,7 @@ normfs_connections_Event_reader_init(normfs_connections_Event_reader *r, const u
 			r->_has.measurement = 1;
 			continue;
 		}
-		if (t.value == 80u /* field 10, GREMLIN_WIRE_VARINT */) {
+		if (t.value == 144u /* field 18, GREMLIN_WIRE_VARINT */) {
 			struct gremlin_varint_decode_result d =
 				gremlin_varint_decode(src + offset, len - offset);
 			if (d.error != GREMLIN_OK) return d.error;
@@ -2119,7 +2237,7 @@ normfs_connections_Event_reader_init(normfs_connections_Event_reader *r, const u
 			r->_has.close_reason = 1;
 			continue;
 		}
-		if (t.value == 88u /* field 11, GREMLIN_WIRE_VARINT */) {
+		if (t.value == 152u /* field 19, GREMLIN_WIRE_VARINT */) {
 			struct gremlin_varint32_decode_result d =
 				gremlin_varint32_decode(src + offset, len - offset);
 			if (d.error != GREMLIN_OK) return d.error;
@@ -2128,7 +2246,7 @@ normfs_connections_Event_reader_init(normfs_connections_Event_reader *r, const u
 			r->_has.peer_code = true;
 			continue;
 		}
-		if (t.value == 96u /* field 12, GREMLIN_WIRE_VARINT */) {
+		if (t.value == 160u /* field 20, GREMLIN_WIRE_VARINT */) {
 			struct gremlin_varint32_decode_result d =
 				gremlin_varint32_decode(src + offset, len - offset);
 			if (d.error != GREMLIN_OK) return d.error;
@@ -2137,15 +2255,15 @@ normfs_connections_Event_reader_init(normfs_connections_Event_reader *r, const u
 			r->_has.active_count = true;
 			continue;
 		}
-		if (t.value == 106u /* field 13, GREMLIN_WIRE_LEN_PREFIX */) {
+		if (t.value == 170u /* field 21, GREMLIN_WIRE_LEN_PREFIX */) {
 			struct gremlin_bytes_decode_result d =
 				gremlin_bytes_decode_at(src, offset, len);
 			if (d.error != GREMLIN_OK) return d.error;
 			offset += d.consumed;
-			r->startup_id.data = d.bytes.data;
-			r->startup_id.len = d.bytes.len;
-			/*@ assert gremlin_span_at((uint8_t *)r->startup_id.data, r->startup_id.len, (uint8_t *)src, len); */
-			r->_has.startup_id = 1;
+			r->startup_offset.data = d.bytes.data;
+			r->startup_offset.len = d.bytes.len;
+			/*@ assert gremlin_span_at((uint8_t *)r->startup_offset.data, r->startup_offset.len, (uint8_t *)src, len); */
+			r->_has.startup_offset = 1;
 			continue;
 		}
 		unsigned _wt = (unsigned)(t.value % 8u);
@@ -2158,6 +2276,42 @@ normfs_connections_Event_reader_init(normfs_connections_Event_reader *r, const u
 		offset += sk.consumed;
 	}
 	return GREMLIN_OK;
+}
+
+/*@ requires r == \null || \valid_read(r);
+    assigns \nothing;
+    ensures r != \null && r->_has.monotonic_stamp_ns ==> \result == r->monotonic_stamp_ns;
+    ensures !(r != \null && r->_has.monotonic_stamp_ns) ==> \result == 0;
+*/
+static inline uint64_t
+normfs_connections_Event_reader_get_monotonic_stamp_ns(const normfs_connections_Event_reader *r)
+{
+	if (r == NULL || !r->_has.monotonic_stamp_ns) return 0;
+	return r->monotonic_stamp_ns;
+}
+
+/*@ requires r == \null || \valid_read(r);
+    assigns \nothing;
+    ensures r != \null && r->_has.local_stamp_ns ==> \result == r->local_stamp_ns;
+    ensures !(r != \null && r->_has.local_stamp_ns) ==> \result == 0;
+*/
+static inline uint64_t
+normfs_connections_Event_reader_get_local_stamp_ns(const normfs_connections_Event_reader *r)
+{
+	if (r == NULL || !r->_has.local_stamp_ns) return 0;
+	return r->local_stamp_ns;
+}
+
+/*@ requires r == \null || \valid_read(r);
+    assigns \nothing;
+    ensures r != \null && r->_has.app_start_id ==> \result == r->app_start_id;
+    ensures !(r != \null && r->_has.app_start_id) ==> \result == 0;
+*/
+static inline uint64_t
+normfs_connections_Event_reader_get_app_start_id(const normfs_connections_Event_reader *r)
+{
+	if (r == NULL || !r->_has.app_start_id) return 0;
+	return r->app_start_id;
 }
 
 /*@ requires r == \null || \valid_read(r);
@@ -2182,18 +2336,6 @@ normfs_connections_Event_reader_get_connection_id(const normfs_connections_Event
 {
 	if (r == NULL || !r->_has.connection_id) return (struct gremlin_bytes){ NULL, 0 };
 	return r->connection_id;
-}
-
-/*@ requires r == \null || \valid_read(r);
-    assigns \nothing;
-    ensures r != \null && r->_has.local_stamp_ns ==> \result == r->local_stamp_ns;
-    ensures !(r != \null && r->_has.local_stamp_ns) ==> \result == 0;
-*/
-static inline uint64_t
-normfs_connections_Event_reader_get_local_stamp_ns(const normfs_connections_Event_reader *r)
-{
-	if (r == NULL || !r->_has.local_stamp_ns) return 0;
-	return r->local_stamp_ns;
 }
 
 /*@ requires r == \null || \valid_read(r);
@@ -2338,14 +2480,14 @@ normfs_connections_Event_reader_get_active_count(const normfs_connections_Event_
 
 /*@ requires r == \null || \valid_read(r);
     assigns \nothing;
-    ensures r != \null && r->_has.startup_id ==> \result == r->startup_id;
-    ensures !(r != \null && r->_has.startup_id) ==> \result.data == \null && \result.len == 0;
+    ensures r != \null && r->_has.startup_offset ==> \result == r->startup_offset;
+    ensures !(r != \null && r->_has.startup_offset) ==> \result.data == \null && \result.len == 0;
 */
 static inline struct gremlin_bytes
-normfs_connections_Event_reader_get_startup_id(const normfs_connections_Event_reader *r)
+normfs_connections_Event_reader_get_startup_offset(const normfs_connections_Event_reader *r)
 {
-	if (r == NULL || !r->_has.startup_id) return (struct gremlin_bytes){ NULL, 0 };
-	return r->startup_id;
+	if (r == NULL || !r->_has.startup_offset) return (struct gremlin_bytes){ NULL, 0 };
+	return r->startup_offset;
 }
 
 #endif

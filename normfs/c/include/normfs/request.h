@@ -35,6 +35,7 @@ struct normfs_request {
 	struct normfs_request_span read_offset_id_raw;
 	int64_t read_offset_type;
 	uint64_t read_limit;
+	int mesh_share;
 	int has_setup;
 	int has_ping;
 	int has_write;
