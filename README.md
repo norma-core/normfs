@@ -563,9 +563,10 @@ can be used with `make -f verify/Makefile docker-verify`.
 **v0.7.7** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
 
-Version 0.7.7 uses ncmesh 0.1.2 in the Rust server and Go client.
-When a peer stops answering, Mesh closes the session and resets its
-streams. A restarted peer can reconnect with the same identity. Routine
+Version 0.7.7 uses ncmesh 0.1.3 in the Rust server and Go client.
+By default, Mesh waits ten seconds for a silent peer before closing the
+session and resetting its streams. This gives a peer time to switch
+networks. A restarted peer can reconnect with the same identity. Routine
 key rotation keeps active streams open.
 
 Version 0.7.6 fixes a race when reopening a queue while its write-ahead

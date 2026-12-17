@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.5
-	github.com/norma-core/ncmesh/src/shared/meshgo v0.0.0-20261217130651-86af1be1f7af
+	github.com/norma-core/ncmesh/src/shared/meshgo v0.0.0-20261217133151-2340eb8e98e0
 	github.com/norma-core/norma-core/shared/gremlin_go v0.0.0-20261203160728-78dd9f3774f1
 )
 

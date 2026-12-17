@@ -1409,9 +1409,9 @@ dependencies = [
 
 [[package]]
 name = "ncmesh"
-version = "0.1.2"
+version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc955c5a378b82eea5161ce4db79b2bb478488ffe920fe1dec5c361604f8b704"
+checksum = "cad01b863c24c841ce5464839930562f5604ad11a80f559d2fa39c8128908734"
 dependencies = [
  "aws-lc-sys",
  "cc",
