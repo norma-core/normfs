@@ -5,6 +5,47 @@ use normfs_wal::{WalError, WalStore};
 use std::sync::Arc;
 use uintn::UintN;
 
+/// The archiver publishes a file to the store before unlinking it from
+/// the WAL. Finish the WAL lookup first, or a store miss before publication
+/// and a WAL miss after unlink can make recovery reuse a live file ID.
+pub(crate) async fn last_local_file(
+    queue: &QueueId,
+    wal: &WalStore,
+    store: &PersistStore,
+) -> Result<Option<UintN>, crate::Error> {
+    let wal_id = wal.get_last_file_id(queue).await?;
+    let store_id = store.get_last_file_id(queue).await?;
+    Ok(wal_id.max(store_id))
+}
+
+/// A file can migrate after its ID is known. The same ordering must
+/// hold again here, or a full file can look empty and be overwritten.
+pub(crate) async fn local_file_ends(
+    queue: &QueueId,
+    file: &UintN,
+    wal: &WalStore,
+    store: &PersistStore,
+) -> (
+    Result<Option<UintN>, WalError>,
+    Result<Option<UintN>, StoreError>,
+) {
+    let wal_end = wal.get_file_end(queue, file).await;
+    let store_end = store.get_file_end(queue, file).await;
+    (wal_end, store_end)
+}
+
+pub(crate) async fn local_entries_before(
+    queue: &QueueId,
+    file: &UintN,
+    wal: &WalStore,
+    store: &PersistStore,
+) -> Option<UintN> {
+    if let Ok(before) = wal.get_entries_before(queue, file).await {
+        return Some(before);
+    }
+    store.get_entries_before(queue, file).await.ok().flatten()
+}
+
 #[derive(Debug)]
 pub enum LookupError {
     Store(StoreError),

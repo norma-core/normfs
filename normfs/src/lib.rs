@@ -8,6 +8,8 @@ pub mod connections;
 mod connections_test;
 mod live_direct;
 pub(crate) mod lookup;
+#[cfg(test)]
+mod lookup_test;
 mod mem;
 mod memory_pointers;
 #[cfg(test)]
@@ -1417,96 +1419,9 @@ impl NormFS {
         }
     }
 
-    /// Get the latest file ID across all sources (WAL, Store, S3).
-    /// Returns the maximum file ID found, or None if no files exist in any source.
-    async fn get_latest_file(&self, queue: &QueueId) -> Result<Option<UintN>, Error> {
-        let wal = &self.wal;
-        let store = &self.store;
-
-        if self.handoff_pending(queue) {
-            // Migration publishes to the store before unlinking the WAL.
-            let wal_id = match wal.find_last_file_id(queue).await {
-                Ok(id) => Some(id),
-                Err(WalError::PathError(normfs_fs::PathError::NoFilesFound)) => None,
-                Err(error) => return Err(error.into()),
-            };
-            let store_id = store
-                .local()
-                .last_file_id(queue)
-                .await
-                .map_err(StoreError::from)?;
-            return Ok(wal_id.max(store_id));
-        }
-
-        let (wal_file_id, store_file_id) =
-            tokio::join!(wal.find_last_file_id(queue), store.find_last_file_id(queue));
-
-        // Log results from each source individually
-        match &wal_file_id {
-            Ok(id) => {
-                log::info!(target: "normfs", "Queue '{}' - WAL latest file ID: {}", queue.short(), id)
-            }
-            Err(e) => {
-                log::info!(target: "normfs", "Queue '{}' - WAL has no files or error: {:?}", queue.short(), e)
-            }
-        }
-
-        match &store_file_id {
-            Ok(id) => {
-                log::info!(target: "normfs", "Queue '{}' - Store latest file ID: {}", queue.short(), id)
-            }
-            Err(e) => {
-                log::info!(target: "normfs", "Queue '{}' - Store has no files or error: {:?}", queue.short(), e)
-            }
-        }
-
-        log::info!(target: "normfs",
-            "Queue '{}' - Latest file IDs summary: WAL={:?}, Store={:?}",
-            queue.short(),
-            wal_file_id.as_ref().ok(),
-            store_file_id.as_ref().ok()
-        );
-
-        // Find the maximum file ID among WAL and Store
-        let mut max_file_id: Option<UintN> = None;
-
-        if let Ok(id) = wal_file_id {
-            max_file_id = Some(match max_file_id {
-                Some(current_max) if id > current_max => id,
-                Some(current_max) => current_max,
-                None => id,
-            });
-        }
-
-        if let Ok(id) = store_file_id {
-            max_file_id = Some(match max_file_id {
-                Some(current_max) if id > current_max => id,
-                Some(current_max) => current_max,
-                None => id,
-            });
-        }
-
-        log::info!(target: "normfs",
-            "Queue '{}' - Maximum file ID across WAL and Store: {:?}",
-            queue.short(),
-            max_file_id
-        );
-
-        Ok(max_file_id)
-    }
-
-    /// Get the last entry ID in a specific file across WAL and Store only (S3 is too slow).
-    /// Queries WAL and Store in parallel and returns the maximum last entry ID found,
-    /// or None if the file has no entries in any source.
     async fn get_file_end_all_sources(&self, queue: &QueueId, file_id: &UintN) -> Option<UintN> {
-        let wal = &self.wal;
-        let store = &self.store;
-
-        // Query WAL and Store only (S3 is too slow for recovery)
-        let (wal_end, store_end) = tokio::join!(
-            wal.get_file_end(queue, file_id),
-            store.get_file_end(queue, file_id)
-        );
+        let (wal_end, store_end) =
+            lookup::local_file_ends(queue, file_id, &self.wal, &self.store).await;
 
         // Log detailed results from each source
         match &wal_end {
@@ -1605,73 +1520,22 @@ impl NormFS {
         queue: &QueueId,
         file_id: &UintN,
     ) -> Option<UintN> {
-        let (wal, store) = tokio::join!(
-            self.wal.get_entries_before(queue, file_id),
-            self.store.get_entries_before(queue, file_id)
-        );
-        wal.ok().or_else(|| store.ok().flatten())
+        lookup::local_entries_before(queue, file_id, &self.wal, &self.store).await
     }
 
-    /// Get the format header from a specific file across all sources.
-    /// Queries WAL and Store in parallel and returns the first valid header found,
-    /// or None if the file doesn't exist in any source. (S3 is too slow for recovery)
     async fn get_file_header_all_sources(
         &self,
         queue: &QueueId,
         file_id: &UintN,
     ) -> Option<normfs_wal::WalHeader> {
-        let wal = &self.wal;
-        let store = &self.store;
-
-        // Query WAL and Store only (S3 is too slow for recovery)
-        let (wal_header, store_header) = tokio::join!(
-            wal.get_file_header(queue, file_id),
-            store.get_file_header(queue, file_id)
-        );
-
-        // Log individual source results
-        match &wal_header {
-            Ok(Some(header)) => log::info!(target: "normfs",
-                "Queue '{}', File ID {} - WAL header: data_size={}, id_size={}, entries_before={}",
-                queue.short(), file_id, header.data_size_bytes, header.id_size_bytes, header.num_entries_before),
-            Ok(None) => log::info!(target: "normfs",
-                "Queue '{}', File ID {} - WAL header not found", queue.short(), file_id),
-            Err(e) => log::debug!(target: "normfs",
-                "Queue '{}', File ID {} - WAL header error: {:?}", queue.short(), file_id, e),
-        }
-
-        match &store_header {
-            Ok(Some(header)) => log::info!(target: "normfs",
-                "Queue '{}', File ID {} - Store header: data_size={}, id_size={}, entries_before={}",
-                queue.short(), file_id, header.data_size_bytes, header.id_size_bytes, header.num_entries_before),
-            Ok(None) => log::info!(target: "normfs",
-                "Queue '{}', File ID {} - Store header not found", queue.short(), file_id),
-            Err(e) => log::debug!(target: "normfs",
-                "Queue '{}', File ID {} - Store header error: {:?}", queue.short(), file_id, e),
-        }
-
-        // Return the first valid header found (prefer WAL, then Store)
-        if let Ok(Some(header)) = wal_header {
-            log::info!(target: "normfs",
-                "Queue '{}', File ID {} - Selected WAL header for recovery",
-                queue.short(), file_id
-            );
+        if let Ok(Some(header)) = self.wal.get_file_header(queue, file_id).await {
             return Some(header);
         }
-
-        if let Ok(Some(header)) = store_header {
-            log::info!(target: "normfs",
-                "Queue '{}', File ID {} - Selected Store header for recovery",
-                queue.short(), file_id
-            );
-            return Some(header);
-        }
-
-        log::info!(target: "normfs",
-            "Queue '{}', File ID {} - No header found in WAL or Store",
-            queue.short(), file_id
-        );
-        None
+        self.store
+            .get_file_header(queue, file_id)
+            .await
+            .ok()
+            .flatten()
     }
 
     /// Reports ids that no file holds, or that two files hold, walking down from
@@ -1685,7 +1549,7 @@ impl NormFS {
     /// Nothing is deleted or set aside. Those records were fsynced and acked
     /// normally while the torn file waited for a retry a crash cut short, so
     /// discarding them would destroy acknowledged data to make the sequence
-    /// contiguous -- and would not even suffice, since `get_latest_file` merges
+    /// contiguous -- and would not even suffice, since `last_local_file` merges
     /// the WAL and the Store, the range index has no removal, and the files may
     /// already be offloaded.
     async fn report_id_chain_breaks(&self, queue: &QueueId, from: &UintN) {
@@ -1761,8 +1625,7 @@ impl NormFS {
     ) -> Result<(UintN, normfs_wal::WalHeader, Option<UintN>), Error> {
         log::info!(target: "normfs", "Continuing queue: '{}'", queue.short());
 
-        // Get the latest file ID across all sources
-        let latest_file_id = match self.get_latest_file(queue).await? {
+        let latest_file_id = match lookup::last_local_file(queue, &self.wal, &self.store).await? {
             Some(id) => {
                 log::info!(target: "normfs",
                     "Queue '{}' - Found latest file ID: {:?}",
@@ -1784,18 +1647,8 @@ impl NormFS {
         // branch below hands its id to a writer that truncates a `.wal` or
         // renames a `.store` over it. Both sources are asked: in store mode
         // the latest file is a store file the WAL has never seen.
-        let (wal_end, store_end) = if self.handoff_pending(queue) {
-            let wal_end = self.wal.get_file_end(queue, &latest_file_id).await;
-            (
-                wal_end,
-                self.store.get_file_end(queue, &latest_file_id).await,
-            )
-        } else {
-            tokio::join!(
-                self.wal.get_file_end(queue, &latest_file_id),
-                self.store.get_file_end(queue, &latest_file_id)
-            )
-        };
+        let (wal_end, store_end) =
+            lookup::local_file_ends(queue, &latest_file_id, &self.wal, &self.store).await;
         let unreadable = match (&wal_end, &store_end) {
             (Err(e), _) => Some(format!("{e:?}")),
             (_, Err(e)) => Some(format!("{e:?}")),

@@ -560,8 +560,13 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.5** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.6** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.6 fixes a race when reopening a queue while its write-ahead
+log is being archived. Earlier versions could reuse file and entry IDs
+and overwrite records. Upgrading prevents that reuse. It cannot restore
+overwritten records.
 
 Version 0.7.5 puts Station's timestamp fields at 1–3 in every connection
 event and names the replay pointer `startup_offset`. The connection record
