@@ -1,6 +1,6 @@
 //! One ordered connection log for every service hosted by this instance.
 use crate::proto::connections::{encode, started, Kind};
-pub use crate::proto::connections::{CloseReason, Service, Transport};
+pub use crate::proto::connections::{ClientTransport, CloseReason, Service, Transport};
 use crate::{NormFS, Persist, Placer, PoolKind, QueueConfig, QueueId, UintN};
 use bytes::Bytes;
 use ncmesh::service::{MeshHandle, PeerStatus, TransportKind};

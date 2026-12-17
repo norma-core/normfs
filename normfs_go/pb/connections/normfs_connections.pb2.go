@@ -149,6 +149,30 @@ func (e CloseReason) String() string {
 	}
 }
 
+type ClientTransport int32
+
+const (
+	ClientTransport_CCT_UNKNOWN ClientTransport = 0
+	ClientTransport_CCT_UDP     ClientTransport = 1
+	ClientTransport_CCT_TCP     ClientTransport = 2
+	ClientTransport_CCT_WEBRTC  ClientTransport = 3
+)
+
+func (e ClientTransport) String() string {
+	switch e {
+	case ClientTransport_CCT_UNKNOWN:
+		return "CCT_UNKNOWN"
+	case ClientTransport_CCT_UDP:
+		return "CCT_UDP"
+	case ClientTransport_CCT_TCP:
+		return "CCT_TCP"
+	case ClientTransport_CCT_WEBRTC:
+		return "CCT_WEBRTC"
+	default:
+		return ""
+	}
+}
+
 const (
 	wireMeasurement_Probe  gremlin.ProtoWireNumber = 1
 	wireMeasurement_RttMs  gremlin.ProtoWireNumber = 2
@@ -366,41 +390,45 @@ func (s *Measurement) XXX_PbContentSize() int {
 }
 
 const (
-	wirePath_Transport gremlin.ProtoWireNumber = 1
-	wirePath_Remote    gremlin.ProtoWireNumber = 2
-	wirePath_Local     gremlin.ProtoWireNumber = 3
-	wirePath_PeerId    gremlin.ProtoWireNumber = 4
-	wirePath_LocalId   gremlin.ProtoWireNumber = 5
-	wirePath_Via       gremlin.ProtoWireNumber = 6
-	wirePath_TcpMask   gremlin.ProtoWireNumber = 7
+	wirePath_Transport       gremlin.ProtoWireNumber = 1
+	wirePath_Remote          gremlin.ProtoWireNumber = 2
+	wirePath_Local           gremlin.ProtoWireNumber = 3
+	wirePath_PeerId          gremlin.ProtoWireNumber = 4
+	wirePath_LocalId         gremlin.ProtoWireNumber = 5
+	wirePath_Via             gremlin.ProtoWireNumber = 6
+	wirePath_TcpMask         gremlin.ProtoWireNumber = 7
+	wirePath_ClientTransport gremlin.ProtoWireNumber = 8
 )
 
 type PathReader struct {
 	buf *gremlin.Reader
 
-	dataTransport Transport
-	dataRemote    string
-	dataLocal     string
-	dataPeerId    []byte
-	dataLocalId   []byte
-	dataVia       []byte
-	dataTcpMask   uint32
+	dataTransport       Transport
+	dataRemote          string
+	dataLocal           string
+	dataPeerId          []byte
+	dataLocalId         []byte
+	dataVia             []byte
+	dataTcpMask         uint32
+	dataClientTransport ClientTransport
 
-	offsetTransport int
-	offsetRemote    int
-	offsetLocal     int
-	offsetPeerId    int
-	offsetLocalId   int
-	offsetVia       int
-	offsetTcpMask   int
+	offsetTransport       int
+	offsetRemote          int
+	offsetLocal           int
+	offsetPeerId          int
+	offsetLocalId         int
+	offsetVia             int
+	offsetTcpMask         int
+	offsetClientTransport int
 
-	parsedTransport bool
-	parsedRemote    bool
-	parsedLocal     bool
-	parsedPeerId    bool
-	parsedLocalId   bool
-	parsedVia       bool
-	parsedTcpMask   bool
+	parsedTransport       bool
+	parsedRemote          bool
+	parsedLocal           bool
+	parsedPeerId          bool
+	parsedLocalId         bool
+	parsedVia             bool
+	parsedTcpMask         bool
+	parsedClientTransport bool
 }
 
 func NewPathReader() *PathReader {
@@ -569,6 +597,30 @@ func (m *PathReader) readTcpMask() uint32 {
 	return entry
 }
 
+func (m *PathReader) GetClientTransport() ClientTransport {
+	if m == nil {
+		return 0
+	}
+	return m.readClientTransport()
+}
+
+func (m *PathReader) readClientTransport() ClientTransport {
+	if m.parsedClientTransport {
+		return m.dataClientTransport
+	}
+	wOffset := m.offsetClientTransport
+
+	var entry ClientTransport
+	if wOffset > 0 {
+		rawEntry := m.buf.ReadInt32(wOffset)
+		entry = ClientTransport(rawEntry)
+	}
+
+	m.dataClientTransport = entry
+	m.parsedClientTransport = true
+	return entry
+}
+
 func (m *PathReader) Unmarshal(data []byte) error {
 	m.buf = gremlin.NewReader(data)
 	offset := 0
@@ -594,6 +646,8 @@ func (m *PathReader) Unmarshal(data []byte) error {
 			m.offsetVia = offset
 		case wirePath_TcpMask:
 			m.offsetTcpMask = offset
+		case wirePath_ClientTransport:
+			m.offsetClientTransport = offset
 		}
 
 		offset, err = m.buf.SkipData(offset, wire)
@@ -616,6 +670,7 @@ func (m *PathReader) ToStruct() *Path {
 	res.LocalId = m.GetLocalId()
 	res.Via = m.GetVia()
 	res.TcpMask = m.GetTcpMask()
+	res.ClientTransport = m.GetClientTransport()
 
 	return res
 }
@@ -628,13 +683,14 @@ func (s *PathReader) SourceBytes() []byte {
 }
 
 type Path struct {
-	Transport Transport `json:"transport,omitempty"`
-	Remote    string    `json:"remote,omitempty"`
-	Local     string    `json:"local,omitempty"`
-	PeerId    []byte    `json:"peer_id,omitempty"`
-	LocalId   []byte    `json:"local_id,omitempty"`
-	Via       []byte    `json:"via,omitempty"`
-	TcpMask   uint32    `json:"tcp_mask,omitempty"`
+	Transport       Transport       `json:"transport,omitempty"`
+	Remote          string          `json:"remote,omitempty"`
+	Local           string          `json:"local,omitempty"`
+	PeerId          []byte          `json:"peer_id,omitempty"`
+	LocalId         []byte          `json:"local_id,omitempty"`
+	Via             []byte          `json:"via,omitempty"`
+	TcpMask         uint32          `json:"tcp_mask,omitempty"`
+	ClientTransport ClientTransport `json:"client_transport,omitempty"`
 }
 
 func (s *Path) Marshal() []byte {
@@ -676,6 +732,9 @@ func (s *Path) MarshalTo(res *gremlin.Writer) {
 	if s.TcpMask != 0 {
 		res.AppendUint32(wirePath_TcpMask, s.TcpMask)
 	}
+	if s.ClientTransport != 0 {
+		res.AppendInt32(wirePath_ClientTransport, int32(s.ClientTransport))
+	}
 }
 
 func (s *Path) Copy() *Path {
@@ -690,6 +749,7 @@ func (s *Path) Copy() *Path {
 	res.LocalId = s.LocalId
 	res.Via = s.Via
 	res.TcpMask = s.TcpMask
+	res.ClientTransport = s.ClientTransport
 
 	return res
 }
@@ -744,6 +804,12 @@ func (s *Path) XXX_PbContentSize() int {
 	if s.TcpMask != 0 {
 		var entrySize = 0
 		entrySize = gremlin.SizeTag(wirePath_TcpMask) + gremlin.SizeUint32(s.TcpMask)
+		size += entrySize
+	}
+
+	if s.ClientTransport != 0 {
+		var entrySize = 0
+		entrySize = gremlin.SizeTag(wirePath_ClientTransport) + gremlin.SizeInt32(int32(s.ClientTransport))
 		size += entrySize
 	}
 

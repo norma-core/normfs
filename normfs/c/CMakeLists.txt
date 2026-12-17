@@ -528,10 +528,12 @@ if(FRAMAC)
         normfs_connections_Path_encode_local_id_at
         normfs_connections_Path_encode_via_at
         normfs_connections_Path_encode_tcp_mask_at
+        normfs_connections_Path_encode_client_transport_at
         normfs_connections_Path_encode_at
         normfs_connections_Path_reader_init
         normfs_connections_Path_reader_get_transport
         normfs_connections_Path_reader_get_tcp_mask
+        normfs_connections_Path_reader_get_client_transport
         normfs_connections_Event_cached_size
         normfs_connections_Event_tsize_nonneg
         normfs_connections_Event_encode_monotonic_stamp_ns_at

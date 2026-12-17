@@ -227,8 +227,11 @@ func checkConnectionLog(t *testing.T, c MeshClient, peer ncmesh.ID, relay bool) 
 					pending++
 				} else if len(path.GetVia()) != 8 {
 					t.Fatalf("expected one relay, got %d hop bytes", len(path.GetVia()))
+				} else if path.GetClientTransport() != connections.ClientTransport_CCT_UDP {
+					t.Fatalf("expected UDP into the first relay, got %v", path.GetClientTransport())
 				}
-			} else if path.GetTransport() != connections.Transport_CT_DIRECT_UDP || len(path.GetVia()) != 0 {
+			} else if path.GetTransport() != connections.Transport_CT_DIRECT_UDP || len(path.GetVia()) != 0 ||
+				path.GetClientTransport() != connections.ClientTransport_CCT_UNKNOWN {
 				t.Fatal("expected direct UDP without relay hops")
 			}
 		}

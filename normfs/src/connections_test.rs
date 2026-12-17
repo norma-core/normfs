@@ -1,4 +1,4 @@
-use crate::connections::{CloseReason, ConnectionPath, Service, Transport};
+use crate::connections::{ClientTransport, CloseReason, ConnectionPath, Service, Transport};
 use crate::proto::connections::{Event, Kind};
 use crate::{
     Error, NormFS, NormFsSettings, Persist, QueueSettings, ReadPosition, UintN, CONNECTIONS_QUEUE,
@@ -186,6 +186,7 @@ async fn mesh_web_upgrade_migration_and_shutdown_share_an_id_and_the_last_path()
                 1, 2, 3, 4, 5, 6, 7, 8, 2, 2, 3, 4, 5, 6, 7, 8, 3, 2, 3, 4, 5, 6, 7, 8,
             ],
             tcp_mask: 2,
+            client_transport: ncmesh::protobuf::CLIENT_TRANSPORT_WEBRTC,
             circuit: &[7; 16],
             inner: &ncmesh::protobuf::Record {
                 record_type: ncmesh::protobuf::RECORD_READY,
@@ -270,6 +271,13 @@ async fn mesh_web_upgrade_migration_and_shutdown_share_an_id_and_the_last_path()
     }
     let log = &log[1..];
     assert_eq!(log[0].transport(), Transport::DirectUdp);
+    for entry in &log[..2] {
+        assert_eq!(entry.client_transport(), ClientTransport::Unknown);
+    }
+    for entry in &log[2..] {
+        assert_eq!(entry.client_transport(), ClientTransport::WebRtc);
+        assert_eq!(entry.transport(), Transport::RelayTcp);
+    }
     assert_eq!(log[0].service(), Service::Http);
     assert_eq!(log[1].service(), Service::WebSocket);
     for entry in log {
@@ -479,22 +487,25 @@ async fn settled_measurement_is_reported_once_after_rate_limit_expires() {
 
 #[tokio::test]
 async fn tail_points_to_this_run_and_follow_replays_then_tracks_new_connections() {
-    timeout(Duration::from_secs(10), async {
-        let dir = tempfile::tempdir().unwrap();
-        let open = || NormFS::new(dir.path().to_owned(), NormFsSettings::default());
-        let fs = open().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let open = || NormFS::new(dir.path().to_owned(), NormFsSettings::default());
+    let fs = open().await.unwrap();
 
-        // Cross a one-byte queue ID boundary before restarting.
-        for _ in 0..129 {
-            fs.track_socket(Service::Http, None, None)
-                .await
-                .unwrap()
-                .finish(CloseReason::EndOfStream);
-        }
-        fs.close().await.unwrap();
-        drop(fs);
-        let fs = open().await.unwrap();
-        fs.start_connection_log().await.unwrap();
+    // Cross a one-byte queue ID boundary before restarting.
+    for _ in 0..129 {
+        fs.track_socket(Service::Http, None, None)
+            .await
+            .unwrap()
+            .finish(CloseReason::EndOfStream);
+    }
+    fs.close().await.unwrap();
+    drop(fs);
+    let fs = open().await.unwrap();
+    fs.start_connection_log().await.unwrap();
+
+    // Opening and closing a durable store can spend the whole deadline in
+    // file syncs. Time the tail read, replay and live updates together.
+    timeout(Duration::from_secs(10), async {
         let startup = tail(&fs).await;
         assert_eq!(startup.kind(), Kind::Started);
         assert_eq!(startup.active_count(), 0);
@@ -541,11 +552,10 @@ async fn tail_points_to_this_run_and_follow_replays_then_tracks_new_connections(
         assert_eq!(latest.kind(), Kind::Disconnected);
         assert_eq!(latest.active_count(), 0);
         assert_eq!(latest.startup_offset(), raw);
-        drop(rx);
-        fs.close().await.unwrap();
     })
     .await
     .expect("connection subscription stalled");
+    fs.close().await.unwrap();
 }
 
 #[test]
@@ -564,6 +574,38 @@ fn startup_keeps_the_station_stamp_separate_from_the_queue_offset() {
     assert_eq!(event.local_stamp_ns(), stamp.local_stamp_ns);
     assert_eq!(event.app_start_id(), stamp.app_start_id);
     assert_eq!(event.startup_offset(), [3, 1]);
+}
+
+#[test]
+fn recorded_client_link_requires_agreement_with_the_first_hop() {
+    use ClientTransport::{Tcp, Udp, Unknown, WebRtc};
+    // A stored Event.path with one relay and a UDP link into the server.
+    // Older entries have no client_transport field, only the TCP mask.
+    for (mask, reported, expected) in [
+        (0, None, Unknown),
+        (1, None, Tcp),
+        (1, Some(2), Tcp),
+        (0, Some(1), Udp),
+        (0, Some(3), WebRtc),
+        (1, Some(3), Unknown),
+        (0, Some(2), Unknown),
+        (0, Some(99), Unknown),
+    ] {
+        let mut bytes = vec![
+            0x82, 1, 14, 8, 3, 0x32, 8, 1, 2, 3, 4, 5, 6, 7, 8, 0x38, mask,
+        ];
+        if let Some(value) = reported {
+            bytes[2] += 2;
+            bytes.extend_from_slice(&[0x40, value]);
+        }
+        let event = Event::decode(bytes.into()).unwrap();
+        assert_eq!(
+            event.client_transport(),
+            expected,
+            "mask {mask}, report {reported:?}"
+        );
+        assert_eq!(event.transport(), Transport::RelayUdp);
+    }
 }
 
 #[test]

@@ -108,6 +108,12 @@ relays can misreport them. A peer close code is an application-defined
 byte, including zero. A missing reason means the server did not observe
 one. The server never copies request bodies or close text into the log.
 
+For relayed connections, `path.client_transport` records the link into the
+first relay. `path.transport` records the last link into the server. A browser
+can reach the first relay over WebRTC while the server receives UDP from the
+last relay. Rust readers can use `event.client_transport()`. The value is
+unknown for direct connections and when the first link is ambiguous.
+
 Every event, including `CK_STARTED`, carries the same three fields as
 Station records. Compare `app_start_id` across queues on this Station.
 Use `monotonic_stamp_ns` to compare times during that run and `local_stamp_ns`
@@ -560,8 +566,11 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.7** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.8** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.8 uses ncmesh 0.1.6 and records WebRTC, UDP and TCP client
+links in the connection log, including the final path on disconnect.
 
 Version 0.7.7 uses ncmesh 0.1.3 in the Rust server and Go client.
 By default, Mesh waits ten seconds for a silent peer before closing the

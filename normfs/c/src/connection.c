@@ -7,7 +7,8 @@ typedef char normfs_connection_sizes_ok[
     sizeof(normfs_connections_Path) == 104 &&
     sizeof(normfs_connections_CloseReason) == 4 &&
     sizeof(normfs_connections_Measurement) == 32 &&
-    sizeof(struct normfs_connection) == 232 &&
+    sizeof(struct normfs_connection) == 240 &&
+    sizeof(normfs_connections_ClientTransport) == 4 &&
     sizeof(normfs_connections_Probe) == 4 &&
     sizeof(normfs_connections_Kind) == 4 &&
     sizeof(normfs_connections_Service) == 4 &&
@@ -97,6 +98,7 @@ normfs_connection_decode(const uint8_t *buf, size_t len, struct normfs_connectio
 		if (err != GREMLIN_OK) return (int)err;
 		ev.transport = normfs_connections_Path_reader_get_transport(&path);
 		ev.tcp_mask = normfs_connections_Path_reader_get_tcp_mask(&path);
+		ev.client_transport = normfs_connections_Path_reader_get_client_transport(&path);
 		if (path._has.remote)
 			ev.remote = normfs_wire_span_of(buf, len, path.remote);
 		if (path._has.local)
