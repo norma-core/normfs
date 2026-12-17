@@ -247,6 +247,12 @@ to match an open with its close and `event.GetPath().GetPeerId()` for the
 authenticated Mesh endpoint. Anyone with queue read access can see these
 IDs and addresses.
 
+For a relayed path, `event.GetPath().GetClientTransport()` identifies
+the link into the first relay. `CCT_WEBRTC` means a WebRTC data channel.
+`GetTransport()` still describes the link at the server. Older records
+without a client transport can only establish TCP from bit zero of
+`GetTcpMask()`. A clear bit alone leaves the client link unknown.
+
 Use `event.GetAppStartId()` to match the server process across queues.
 `event.GetMonotonicStampNs()` orders observations within a run and
 `event.GetLocalStampNs()` gives Unix nanoseconds. Compare `GetStartupOffset()`

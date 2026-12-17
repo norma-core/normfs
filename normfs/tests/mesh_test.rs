@@ -4,7 +4,7 @@ use bytes::Bytes;
 use ncmesh::service::{MeshService, MeshServiceConfig, TransportKind};
 use ncmesh::stream::{MeshStream, MeshStreamMux, PORT_NORMFS};
 use ncmesh::MeshAddress;
-use normfs::connections::{CloseReason, Service, Transport};
+use normfs::connections::{ClientTransport, CloseReason, Service, Transport};
 use normfs::proto::connections::{Event, Kind};
 use normfs::proto::{read_response, MeshStatus, Request, ServerResponse};
 use normfs::server::mesh::{MeshAccess, MeshConfig, MeshServer};
@@ -222,10 +222,12 @@ async fn exchange(relay: Option<SocketAddr>) {
     assert_eq!(session.virtual_port(), u32::from(PORT_NORMFS));
     if let Some(addr) = relay {
         assert_eq!(session.transport(), Transport::RelayUdp);
+        assert_eq!(session.client_transport(), ClientTransport::Udp);
         assert_eq!(session.remote(), addr.to_string());
         assert_eq!(session.via().len(), 8);
     } else {
         assert_eq!(session.transport(), Transport::DirectUdp);
+        assert_eq!(session.client_transport(), ClientTransport::Unknown);
         assert!(session.via().is_empty());
         assert_eq!(session.remote(), client.local_addr().to_string());
     }
@@ -234,6 +236,7 @@ async fn exchange(relay: Option<SocketAddr>) {
     assert_eq!(event.kind(), Kind::Connected);
     assert_eq!(event.peer_id(), client.local_node_id().as_bytes());
     assert_eq!(event.local_id(), id.as_bytes());
+    assert_eq!(event.client_transport(), session.client_transport());
     assert_eq!(event.via().len(), if relay.is_some() { 8 } else { 0 });
     assert_read_only(&mut stream, &records).await;
 

@@ -33,6 +33,7 @@ struct normfs_connection {
 	uint32_t virtual_port;
 	struct normfs_wire_span via;
 	uint32_t tcp_mask;
+	int64_t client_transport;
 	int64_t probe;
 	uint64_t rtt_ms;
 	uint32_t loss_bp;

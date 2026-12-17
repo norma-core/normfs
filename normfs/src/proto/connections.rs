@@ -46,6 +46,32 @@ wire_enum!(Service {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
+pub enum ClientTransport {
+    Unknown = 0,
+    Udp = 1,
+    Tcp = 2,
+    WebRtc = 3,
+}
+wire_enum!(ClientTransport {
+    Unknown,
+    Udp,
+    Tcp,
+    WebRtc
+});
+
+impl From<ncmesh::RelayTransport> for ClientTransport {
+    fn from(link: ncmesh::RelayTransport) -> Self {
+        match link {
+            ncmesh::RelayTransport::Unknown => Self::Unknown,
+            ncmesh::RelayTransport::Udp => Self::Udp,
+            ncmesh::RelayTransport::Tcp => Self::Tcp,
+            ncmesh::RelayTransport::WebRtc => Self::WebRtc,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
 pub enum Transport {
     Unknown = 0,
     Tcp = 1,
@@ -116,6 +142,7 @@ struct CPath {
     local_id: CBytes,
     via: CBytes,
     tcp_mask: u32,
+    client_transport: c_int,
     size: usize,
 }
 
@@ -158,6 +185,7 @@ struct Decoded {
     virtual_port: u32,
     via: CSpan,
     tcp_mask: u32,
+    client_transport: i64,
     probe: i64,
     rtt_ms: u64,
     loss_bp: u32,
@@ -170,7 +198,7 @@ struct Decoded {
 const _: () = assert!(
     size_of::<CEvent>() == 136
         && size_of::<CPath>() == 104
-        && size_of::<Decoded>() == 232
+        && size_of::<Decoded>() == 240
         && size_of::<CMeasurement>() == 32
 );
 
@@ -222,6 +250,10 @@ pub(crate) fn encode(
         local_id: id(&path.local_id),
         via: CBytes::of(via[..count].as_flattened()),
         tcp_mask: mask,
+        client_transport: path
+            .trace
+            .map(|trace| ClientTransport::from(trace.client_transport()))
+            .unwrap_or_default() as c_int,
         size: 0,
     };
     let m = CEvent {
@@ -311,6 +343,22 @@ impl Event {
     pub fn service(&self) -> Service {
         Service::try_from(self.c.service as i32).unwrap_or_default()
     }
+    /// Incoming link at the first relay. Older records only identify TCP.
+    pub fn client_transport(&self) -> ClientTransport {
+        use ClientTransport::{Tcp, Udp, Unknown, WebRtc};
+        if !matches!(self.transport(), Transport::RelayUdp | Transport::RelayTcp)
+            || self.via().is_empty()
+        {
+            return Unknown;
+        }
+        let reported = ClientTransport::try_from(self.c.client_transport as i32);
+        match (reported, self.tcp_mask() & 1 != 0) {
+            (Ok(Unknown | Tcp), true) => Tcp,
+            (Ok(link @ (Udp | WebRtc)), false) => link,
+            _ => Unknown,
+        }
+    }
+
     pub fn transport(&self) -> Transport {
         Transport::try_from(self.c.transport as i32).unwrap_or_default()
     }

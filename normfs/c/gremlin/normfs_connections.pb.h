@@ -47,6 +47,13 @@ typedef enum normfs_connections_CloseReason {
 	normfs_connections_CloseReason_CR_WEBSOCKET_CLOSE = 7,
 } normfs_connections_CloseReason;
 
+typedef enum normfs_connections_ClientTransport {
+	normfs_connections_ClientTransport_CCT_UNKNOWN = 0,
+	normfs_connections_ClientTransport_CCT_UDP = 1,
+	normfs_connections_ClientTransport_CCT_TCP = 2,
+	normfs_connections_ClientTransport_CCT_WEBRTC = 3,
+} normfs_connections_ClientTransport;
+
 typedef struct normfs_connections_Measurement {
 	normfs_connections_Probe	probe;
 	uint64_t	rtt_ms;
@@ -415,6 +422,7 @@ typedef struct normfs_connections_Path {
 	struct gremlin_bytes	local_id;
 	struct gremlin_bytes	via;
 	uint32_t	tcp_mask;
+	normfs_connections_ClientTransport	client_transport;
 	size_t	_size;
 } normfs_connections_Path;
 
@@ -462,6 +470,9 @@ normfs_connections_Path_cached_size(const normfs_connections_Path *m)
     logic integer normfs_connections_Path_tcp_mask_size{L}(normfs_connections_Path *m) =
       m->tcp_mask != 0 ? 1 + varint_size(m->tcp_mask) : 0;
 
+    logic integer normfs_connections_Path_client_transport_size{L}(normfs_connections_Path *m) =
+      m->client_transport != 0 ? 1 + varint_size(enum_wire(m->client_transport)) : 0;
+
     logic integer normfs_connections_Path_tsize{L}(normfs_connections_Path *m) =
       normfs_connections_Path_transport_size(m) +
       normfs_connections_Path_remote_size(m) +
@@ -469,7 +480,8 @@ normfs_connections_Path_cached_size(const normfs_connections_Path *m)
       normfs_connections_Path_peer_id_size(m) +
       normfs_connections_Path_local_id_size(m) +
       normfs_connections_Path_via_size(m) +
-      normfs_connections_Path_tcp_mask_size(m);
+      normfs_connections_Path_tcp_mask_size(m) +
+      normfs_connections_Path_client_transport_size(m);
 
     predicate normfs_connections_Path_own{L1,L2}(normfs_connections_Path *m) =
       \at(m->transport, L1) == \at(m->transport, L2) &&
@@ -483,7 +495,8 @@ normfs_connections_Path_cached_size(const normfs_connections_Path *m)
       \at(m->local_id.data, L1) == \at(m->local_id.data, L2) &&
       \at(m->via.len, L1) == \at(m->via.len, L2) &&
       \at(m->via.data, L1) == \at(m->via.data, L2) &&
-      \at(m->tcp_mask, L1) == \at(m->tcp_mask, L2);
+      \at(m->tcp_mask, L1) == \at(m->tcp_mask, L2) &&
+      \at(m->client_transport, L1) == \at(m->client_transport, L2);
 
     predicate normfs_connections_Path_nown{L1,L2}(normfs_connections_Path *m) =
       \at(m->transport, L1) == \at(m->transport, L2) &&
@@ -497,7 +510,8 @@ normfs_connections_Path_cached_size(const normfs_connections_Path *m)
       \at(m->local_id.data, L1) == \at(m->local_id.data, L2) &&
       \at(m->via.len, L1) == \at(m->via.len, L2) &&
       \at(m->via.data, L1) == \at(m->via.data, L2) &&
-      \at(m->tcp_mask, L1) == \at(m->tcp_mask, L2);
+      \at(m->tcp_mask, L1) == \at(m->tcp_mask, L2) &&
+      \at(m->client_transport, L1) == \at(m->client_transport, L2);
 
     predicate normfs_connections_Path_dsame{L1,L2}(normfs_connections_Path *m) =
       normfs_connections_Path_own{L1,L2}(m);
@@ -545,6 +559,9 @@ normfs_connections_Path_cached_size(const normfs_connections_Path *m)
     lemma normfs_connections_Path_tcp_mask_size_frame{L1,L2}: \forall normfs_connections_Path *m;
       normfs_connections_Path_dsame{L1,L2}(m) ==> \at(normfs_connections_Path_tcp_mask_size(m), L1) == \at(normfs_connections_Path_tcp_mask_size(m), L2);
 
+    lemma normfs_connections_Path_client_transport_size_frame{L1,L2}: \forall normfs_connections_Path *m;
+      normfs_connections_Path_dsame{L1,L2}(m) ==> \at(normfs_connections_Path_client_transport_size(m), L1) == \at(normfs_connections_Path_client_transport_size(m), L2);
+
     lemma normfs_connections_Path_tsize_frame{L1,L2}: \forall normfs_connections_Path *m;
       normfs_connections_Path_dsame{L1,L2}(m) ==> \at(normfs_connections_Path_tsize(m), L1) == \at(normfs_connections_Path_tsize(m), L2);
 
@@ -569,6 +586,7 @@ normfs_connections_Path_cached_size(const normfs_connections_Path *m)
      ensures normfs_connections_Path_local_id_size(m) >= 0;
      ensures normfs_connections_Path_via_size(m) >= 0;
      ensures normfs_connections_Path_tcp_mask_size(m) >= 0;
+     ensures normfs_connections_Path_client_transport_size(m) >= 0;
      ensures normfs_connections_Path_tsize(m) >= 0;
   @/
   void normfs_connections_Path_tsize_nonneg(normfs_connections_Path *m)
@@ -580,6 +598,7 @@ normfs_connections_Path_cached_size(const normfs_connections_Path *m)
     /@ assert normfs_connections_Path_local_id_size(m) >= 0; @/
     /@ assert normfs_connections_Path_via_size(m) >= 0; @/
     /@ assert normfs_connections_Path_tcp_mask_size(m) >= 0; @/
+    /@ assert normfs_connections_Path_client_transport_size(m) >= 0; @/
   }
 */
 
@@ -648,6 +667,13 @@ normfs_connections_Path_size(const normfs_connections_Path *m)
 		s += 1 + gremlin_varint32_size(m->tcp_mask);
 	}
 	/*@ assert s == \at(s, _A6) + \at(normfs_connections_Path_tcp_mask_size(m), Pre); */
+	/*@ ghost _A7: ; */
+	/*@ assert s + \at(normfs_connections_Path_client_transport_size(m), Pre) <= \at(normfs_connections_Path_tsize(m), Pre); */
+	if (m->client_transport != 0) {
+		s += 1
+		   + gremlin_varint_size(gremlin_enum_wire(m->client_transport));
+	}
+	/*@ assert s == \at(s, _A7) + \at(normfs_connections_Path_client_transport_size(m), Pre); */
 	/*@ assert s == \at(normfs_connections_Path_tsize(m), Pre); */
 	/*@ assert normfs_connections_Path_dsame{Pre,Here}(m); */
 	/*@ ghost _Aw: ; */
@@ -804,6 +830,25 @@ normfs_connections_Path_encode_tcp_mask_at(const normfs_connections_Path *m, uin
 }
 
 /*@ requires normfs_connections_Path_valid(m) && normfs_connections_Path_sized(m);
+    requires _off + normfs_connections_Path_client_transport_size(m) <= 0x7fffffffffffffff;
+    requires normfs_connections_Path_client_transport_size(m) == 0 || \valid(_buf + (_off .. _off + normfs_connections_Path_client_transport_size(m) - 1));
+    requires normfs_connections_Path_bufsep(m, _buf, _off, _off + normfs_connections_Path_client_transport_size(m) - 1);
+    assigns _buf[_off .. _off + normfs_connections_Path_client_transport_size(m) - 1];
+    ensures \result == \old(_off + normfs_connections_Path_client_transport_size(m));
+*/
+static inline __attribute__((always_inline)) size_t
+normfs_connections_Path_encode_client_transport_at(const normfs_connections_Path *m, uint8_t * __restrict__ _buf, size_t _off)
+{
+	/*@ ghost normfs_connections_Path_tsize_nonneg((normfs_connections_Path *)m); */
+	/*@ ghost _A7: ; */
+	if (m->client_transport != 0) {
+		_off = gremlin_varint32_encode_at(_buf, _off, 64u);
+		_off = gremlin_varint_encode_at(_buf, _off, gremlin_enum_wire(m->client_transport));
+	}
+	return _off;
+}
+
+/*@ requires normfs_connections_Path_valid(m) && normfs_connections_Path_sized(m);
     requires _off + m->_size <= 0x7fffffffffffffff;
     requires m->_size == 0 || \valid(_buf + (_off .. _off + m->_size - 1));
     requires normfs_connections_Path_bufsep(m, _buf, _off, _off + m->_size - 1);
@@ -848,6 +893,11 @@ normfs_connections_Path_encode_at(const normfs_connections_Path *m, uint8_t * __
 	/*@ assert _off + \at(normfs_connections_Path_tcp_mask_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
 	_off = normfs_connections_Path_encode_tcp_mask_at(m, _buf, _off);
 	/*@ assert _off == \at(_off, _A6) + \at(normfs_connections_Path_tcp_mask_size(m), Pre); */
+	/*@ ghost _A7: ; */
+	/*@ assert normfs_connections_Path_own{Pre,Here}(m); */
+	/*@ assert _off + \at(normfs_connections_Path_client_transport_size(m), Pre) <= \at(_off, Pre) + \at(m->_size, Pre); */
+	_off = normfs_connections_Path_encode_client_transport_at(m, _buf, _off);
+	/*@ assert _off == \at(_off, _A7) + \at(normfs_connections_Path_client_transport_size(m), Pre); */
 	/*@ assert _off == \at(_off, Pre) + \at(normfs_connections_Path_tsize(m), Pre); */
 	return _off;
 }
@@ -878,6 +928,7 @@ typedef struct normfs_connections_Path_reader {
 		unsigned	local_id : 1;
 		unsigned	via : 1;
 		unsigned	tcp_mask : 1;
+		unsigned	client_transport : 1;
 	} _has;
 	normfs_connections_Transport	transport;
 	struct gremlin_bytes	remote;
@@ -886,6 +937,7 @@ typedef struct normfs_connections_Path_reader {
 	struct gremlin_bytes	local_id;
 	struct gremlin_bytes	via;
 	uint32_t	tcp_mask;
+	normfs_connections_ClientTransport	client_transport;
 } normfs_connections_Path_reader;
 
 /*@ predicate normfs_connections_Path_reader_spans{L}(normfs_connections_Path_reader *r, uint8_t *s, integer n) =
@@ -1001,6 +1053,15 @@ normfs_connections_Path_reader_init(normfs_connections_Path_reader *r, const uin
 			r->_has.tcp_mask = true;
 			continue;
 		}
+		if (t.value == 64u /* field 8, GREMLIN_WIRE_VARINT */) {
+			struct gremlin_varint_decode_result d =
+				gremlin_varint_decode(src + offset, len - offset);
+			if (d.error != GREMLIN_OK) return d.error;
+			offset += d.consumed;
+			r->client_transport = (normfs_connections_ClientTransport)(int32_t)(uint32_t)d.value;
+			r->_has.client_transport = 1;
+			continue;
+		}
 		unsigned _wt = (unsigned)(t.value % 8u);
 		if (_wt == 6u || _wt == 7u) return GREMLIN_ERROR_INVALID_WIRE_TYPE;
 		if (t.value / 8u == 0u) return GREMLIN_ERROR_INVALID_FIELD_NUM;
@@ -1095,6 +1156,18 @@ normfs_connections_Path_reader_get_tcp_mask(const normfs_connections_Path_reader
 {
 	if (r == NULL || !r->_has.tcp_mask) return 0;
 	return r->tcp_mask;
+}
+
+/*@ requires r == \null || \valid_read(r);
+    assigns \nothing;
+    ensures r != \null && r->_has.client_transport ==> \result == r->client_transport;
+    ensures !(r != \null && r->_has.client_transport) ==> \result == 0;
+*/
+static inline normfs_connections_ClientTransport
+normfs_connections_Path_reader_get_client_transport(const normfs_connections_Path_reader *r)
+{
+	if (r == NULL || !r->_has.client_transport) return 0;
+	return r->client_transport;
 }
 
 typedef struct normfs_connections_Event {
