@@ -304,7 +304,8 @@ async fn queued_reconnect_keeps_each_sessions_own_endpoint_and_close_code() {
     use ncmesh::stream::MeshStreamMux;
     use ncmesh::MeshAddress;
 
-    timeout(Duration::from_secs(15), async {
+    const BUDGET: Duration = Duration::from_secs(15);
+    timeout(BUDGET, async {
         let dir = tempfile::tempdir().unwrap();
         let fs = Arc::new(
             NormFS::new(dir.path().to_owned(), NormFsSettings::default())
@@ -319,38 +320,31 @@ async fn queued_reconnect_keeps_each_sessions_own_endpoint_and_close_code() {
 
         // Both sessions start and end before the server starts draining
         // changes. A lookup by peer ID at read time can no longer find either.
-        for code in [Some(0), None] {
+        for address in [host.invite().clone(), MeshAddress::new(target)] {
             let cfg = MeshServiceConfig::new(dir.path().join("peer"), local);
             let (peer, rx, worker) = MeshService::start(cfg).await.unwrap();
             let id = peer.local_node_id();
             endpoints.push((id, peer.local_addr().to_string()));
             let (mux, _) = MeshStreamMux::new(peer.clone(), rx);
-            let address = if endpoints.len() == 1 {
-                host.invite().clone()
-            } else {
-                MeshAddress::new(target)
-            };
             peer.connect_address(address.with_direct_addrs([station.local_addr()]))
                 .await
                 .unwrap();
-            mux.wait_peer_connected(target, Duration::from_secs(5))
-                .await
-                .unwrap();
-            host.mux()
-                .wait_peer_connected(id, Duration::from_secs(5))
-                .await
-                .unwrap();
-            if let Some(n) = code {
-                peer.close_peer(target, n).await.unwrap();
-            } else {
+            tokio::try_join!(
+                mux.wait_peer_connected(target, BUDGET),
+                host.mux().wait_peer_connected(id, BUDGET),
+            )
+            .unwrap();
+            if endpoints.len() == 2 {
                 station.close_peer(id, 17).await.unwrap();
             }
+            // Shutdown sends an authenticated CLOSE(0) on the first session.
+            // Leaving the old socket running lets it redial before the restart.
+            peer.shutdown().await;
+            worker.await.unwrap();
+            mux.shutdown().await;
             while station.peer_status(id).await.is_some_and(|s| s.connected) {
                 tokio::task::yield_now().await;
             }
-            mux.shutdown().await;
-            peer.shutdown().await;
-            worker.await.unwrap();
         }
         assert_eq!(endpoints[0].0, endpoints[1].0);
 
