@@ -498,7 +498,7 @@ async fn embedded_relay_without_direct_routes() {
 async fn embedded_endpoint_discovers_a_named_relay_from_its_mesh_socket() {
     let dir = TempDir::new().unwrap();
     let fs = common::memory_fs(&dir, QueueSettings::all_active()).await;
-    let receiver = tokio::net::UdpSocket::bind(LOCAL).await.unwrap();
+    let receiver = ncmesh::cover::Socket::bind(LOCAL).await.unwrap();
     let relay = format!("localhost:{}", receiver.local_addr().unwrap().port());
     let mut cfg = MeshConfig::new(LOCAL.parse().unwrap());
     cfg.relays = vec![relay.clone(), relay.clone()];

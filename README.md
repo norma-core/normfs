@@ -308,6 +308,9 @@ To restrict access, repeat `--mesh-allow-peer NODE_ID` for each permitted
 client (hex or base64url). Previously paired peers outside the list lose
 queue access. Mixing `'*'` and IDs is an error.
 
+Use ncmesh 0.2.x on the server, clients and relays. Peers on 0.1.x cannot
+connect to a 0.2.x server, even on a direct UDP path.
+
 The [Go Mesh client](normfs_go/README.md#connect-over-mesh) uses
 `NewMeshClient` with a caller-owned endpoint and an optional direct address.
 
@@ -566,8 +569,12 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.8** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.9** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.9 upgrades the Rust server and Go client to ncmesh 0.2.0.
+Upgrade Mesh peers and relays together. The 0.1 and 0.2 series use
+incompatible UDP and TCP framing. The NormFS queue protocol is unchanged.
 
 Version 0.7.8 uses ncmesh 0.1.6 and records WebRTC, UDP and TCP client
 links in the connection log, including the final path on disconnect.
