@@ -1,4 +1,4 @@
-"""Checks the records on a running board's card: board.py <ip[:port]> [check <file> | save <file>]
+"""Checks the records on a running board's card: board.py <ip[:port]> [check <file> [all] | save <file>]
 Reads old pictures while the camera is live, checks every one, and measures how long a random old record takes.
 save/check: writes known records and remembers them; after a restart, check finds them again."""
 import json, random, socket, struct, sys, threading, time
@@ -40,8 +40,8 @@ if len(sys.argv) > 3 and sys.argv[2] == "save":
 if len(sys.argv) > 3:
     j = json.load(open(sys.argv[3])); got = {i: d for i, d, _ in c.read("test/board", j["ids"][0], len(j["ids"]))}
     ok = got == {i: bytes.fromhex(r) for i, r in zip(j["ids"], j["recs"])}; print("known records after the restart:", "all there" if ok else "WRONG", "; pictures go on after", j["last"], "->", last, "; oldest", oldest, "was", j["oldest"]); assert ok and last > j["last"]
-sq = next(q for q in qs if "system" in q); s0 = c.read(sq, 0, 1)[0][0]; t = time.time(); states = [i for i, _, _ in c.read(sq.rsplit("/", 2)[0] + "/inference-states", 0, 10 ** 9)]
-miss = [i for i, k in zip(states, states[1:]) if k != i + 1]; print(f"all {len(states)} state records in order in {time.time() - t:.0f} s, ids missing after: {miss or 'none'}")
+sq = next(q for q in qs if "system" in q); s0 = c.read(sq, 0, 1)[0][0]; t = time.time(); iq = sq.rsplit("/", 2)[0] + "/inference-states"; top = c.read(iq, tail=True)[0][0]; states = [i for i, _, _ in c.read(iq, 0 if "all" in sys.argv else max(0, top - 30000), 10 ** 9)]
+miss = [i for i, k in zip(states, states[1:]) if k != i + 1]; print(f"{len(states)} state records in order in {time.time() - t:.0f} s, ids missing after: {miss or 'none'}")
 live = [0, 0, None]; stop = False
 def follow():
     k = C(); k.send(pb.read(1, video, tail=True)); k.one()

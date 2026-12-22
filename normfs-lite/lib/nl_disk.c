@@ -15,6 +15,7 @@
 
 #define HEAD_MAX (NORMFS_WAL_HEADER_V1_MAX_SIZE + 4)     // the header and its checksum
 #define BUSY_MS 2000                     // a reader that does not come back this long gives its cursor away
+#define TURN_MS 100                      // a search that was refused this long waits for its turn, or a busy writer would shut it out
 #define IDLE_MS 10000                    // a file without news this long is closed
 
 static void lock(struct nl_disk *d) { if (d->cfg.lock) d->cfg.lock(d->cfg.lock_arg); }
@@ -577,7 +578,14 @@ enum nl_find nl_disk_find(struct nl_store *s, int queue, uint64_t id, uint32_t *
     struct nl_disk *d = s->disk;
     enum nl_find r = NL_GONE;
     if (d) {
-        lock(d);
+        if (d->cfg.try_lock && !d->cfg.try_lock(d->cfg.lock_arg)) {
+            uint64_t t = d->cfg.mono_ms();
+            if (!d->refused) d->refused_at = t;
+            d->refused = true;
+            if (t - d->refused_at < TURN_MS) return NL_BUSY_YET;
+            lock(d);
+        } else if (!d->cfg.try_lock) lock(d);
+        d->refused = false;
         struct nl_disk_queue *q = &d->q[queue];
         if (q->on && q->has_files && id < q->next) {
             if (id < q->first_id) {

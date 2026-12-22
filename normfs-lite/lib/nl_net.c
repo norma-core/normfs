@@ -1,4 +1,5 @@
 #include "nl_net.h"
+#include "nl_disk.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -416,11 +417,13 @@ void nl_net_poll(struct nl_net *n, int wait_ms)
         struct peer *p = &n->peers[i];
         if (p->kind == FREE) continue;
         if (p->rx_len < n->cfg.rx_cap && !p->close_after) FD_SET(p->fd, &in);
-        if (wants_out(n, p)) FD_SET(p->fd, &out);
+        // A search on disk goes on in push() only: one slow step in a round, or the others wait too long for their next piece.
+        bool searching = (p->kind == TCP || p->kind == WS) && p->conn.waiting && p->tx_at >= p->tx_end;
+        if (!searching && wants_out(n, p)) FD_SET(p->fd, &out);
         else { p->moved_ms = now; if (p->close_after) { drop(p); continue; } }
         if (p->fd > top) top = p->fd;
     }
-    for (int i = 0; i < NL_PEERS; i++) if ((n->peers[i].kind == TCP || n->peers[i].kind == WS) && n->peers[i].conn.waiting) wait_ms = 0;    // a search on disk goes on
+    for (int i = 0; i < NL_PEERS; i++) if ((n->peers[i].kind == TCP || n->peers[i].kind == WS) && n->peers[i].conn.waiting) wait_ms = n->store->disk && n->store->disk->refused ? 2 : 0;    // a search on disk goes on, or tries again soon
     struct timeval tv = {.tv_sec = wait_ms / 1000, .tv_usec = wait_ms % 1000 * 1000};
     int r = select(top + 1, &in, &out, NULL, &tv);
     now = n->cfg.clock->mono_ns() / 1000000;

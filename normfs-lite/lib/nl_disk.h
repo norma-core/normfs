@@ -13,6 +13,7 @@ struct nl_disk_config {
     uint32_t sync_ms;                    // how much may be lost when the power goes
     uint64_t (*mono_ms)(void);
     void (*lock)(void *), (*unlock)(void *);     // the disk's own lock. Order: disk first, then the store's
+    bool (*try_lock)(void *);            // may be NULL. With it a search does not wait while the disk is written: it comes back later
     void *lock_arg;
 };
 
@@ -57,6 +58,8 @@ struct nl_disk {
     int io_queue;                        // which bytes of which file cfg.io holds, -1: something else
     uint64_t io_file;
     uint32_t io_off, io_len;
+    bool refused;                        // the last search could not get the lock. Only the readers' task uses these two
+    uint64_t refused_at;                 // since then
     uint64_t written, lost;              // bytes written; records that never reached the disk
     uint32_t errors, slowest_ms;
 };

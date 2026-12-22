@@ -8,6 +8,7 @@
 #include "nl_disk.h"
 #include "nl_net.h"
 
+static bool sometimes(void *a) { static unsigned n; (void)a; return ++n % 50 != 0; }     // as if another task were writing now
 static uint64_t stamp(clockid_t c) { struct timespec t; clock_gettime(c, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
 static uint64_t wall(void) { return stamp(CLOCK_REALTIME); }
 static uint64_t mono(void) { return stamp(CLOCK_BOOTTIME); }
@@ -28,7 +29,7 @@ int main(int argc, char **argv)
     static struct nl_store s;
     nl_store_init(&s, malloc(len), len, rules, 1, id);
     static struct nl_disk disk;
-    if (argc > 7) nl_disk_init(&disk, &(struct nl_disk_config){.root = argv[7], .io = aligned_alloc(512, 16384), .io_cap = 16384, .step_ms = 1, .sync_ms = 200, .mono_ms = mono_ms}, &s);
+    if (argc > 7) nl_disk_init(&disk, &(struct nl_disk_config){.root = argv[7], .io = aligned_alloc(512, 16384), .io_cap = 16384, .step_ms = 1, .sync_ms = 200, .mono_ms = mono_ms, .try_lock = sometimes}, &s);
     static const struct nl_clock clock = {wall, mono};
     struct nl_net_config cfg = {.tcp_port = (uint16_t)atoi(argv[1]), .web_port = (uint16_t)atoi(argv[2]), .rx_cap = 1 << 20,
                                 .tx_cap = rules[0].page_size + 64, .web_root = argc > 4 && argv[4][0] ? argv[4] : NULL, .clock = &clock};
