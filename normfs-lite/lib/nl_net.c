@@ -42,7 +42,10 @@ struct nl_net {
     int listen_tcp, listen_web;
     void *scratch;
     struct peer peers[NL_PEERS];
+    uint64_t received, sent;
 };
+
+void nl_net_bytes(const struct nl_net *n, uint64_t *received, uint64_t *sent) { *received = n->received; *sent = n->sent; }
 
 static size_t align(size_t n) { return (n + 15) & ~(size_t)15; }
 
@@ -386,6 +389,7 @@ static void push(struct nl_net *n, struct peer *p, uint64_t now)
             break;
         }
         p->tx_at += (size_t)s;
+        n->sent += (uint64_t)s;
         p->moved_ms = now;
     }
     if (p->close_after && p->tx_at >= p->tx_end && !p->file) drop(p);
@@ -395,7 +399,7 @@ static void pull(struct nl_net *n, struct peer *p, uint64_t now)
 {
     ssize_t r = recv(p->fd, p->rx + p->rx_len, n->cfg.rx_cap - p->rx_len, 0);
     if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) { drop(p); return; }
-    if (r > 0) p->rx_len += (size_t)r;
+    if (r > 0) { p->rx_len += (size_t)r; n->received += (uint64_t)r; }
     (void)now;
 }
 
@@ -416,6 +420,7 @@ void nl_net_poll(struct nl_net *n, int wait_ms)
         else { p->moved_ms = now; if (p->close_after) { drop(p); continue; } }
         if (p->fd > top) top = p->fd;
     }
+    for (int i = 0; i < NL_PEERS; i++) if ((n->peers[i].kind == TCP || n->peers[i].kind == WS) && n->peers[i].conn.waiting) wait_ms = 0;    // a search on disk goes on
     struct timeval tv = {.tv_sec = wait_ms / 1000, .tv_usec = wait_ms % 1000 * 1000};
     int r = select(top + 1, &in, &out, NULL, &tv);
     now = n->cfg.clock->mono_ns() / 1000000;

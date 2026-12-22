@@ -87,7 +87,7 @@ int main(void)
     // An answer that does not fit stays
     setup(256, 2, 512);
     OK(SEND("\x0a\x02\x08\x01") == NL_OK);
-    OK(nl_conn_output(&c, out, 10, scratch) > 10 && get() == 4 + 2 + 2 + 32 + 2 + 64 - 2 && get() == 0);
+    OK(nl_conn_output(&c, out, 10, scratch) > 10 && get() == 4 + 2 + 2 + 32 + 2 + 64 + 2 - 2 && get() == 0);
     // Replies pile up: BUSY, and nothing of the request was done
     int n = 0;
     while (SEND("\x52\x06\x08\x01\x12\x01w\x52") == NL_BAD && n < 1) n++;        // cut short: refused

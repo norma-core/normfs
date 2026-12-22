@@ -27,7 +27,9 @@ struct nl_conn {
     struct nl_read reads[NL_READS];
     int top;                             // places from here on were never used
     int turn;                            // reads take turns
-    uint32_t skipped;                    // records a slow follower lost because memory went round
+    int seeking;                         // the read that searches on disk now, one at a time; -1: none
+    bool waiting;                        // the search is not over: ask for output again soon
+    uint32_t skipped;                    // times a follower had to jump over records that are gone
 };
 
 // BUSY: give the same message again after taking answers out. BAD: not a request (NormFS closes a TCP client for it and

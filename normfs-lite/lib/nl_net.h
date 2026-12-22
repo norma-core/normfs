@@ -19,3 +19,4 @@ size_t nl_net_size(const struct nl_net_config *cfg);
 struct nl_net *nl_net_start(void *mem, const struct nl_net_config *cfg, struct nl_store *store);   // NULL: a port is taken
 void nl_net_poll(struct nl_net *n, int wait_ms);                                                   // call it for ever
 int nl_net_peers(const struct nl_net *n);
+void nl_net_bytes(const struct nl_net *n, uint64_t *received, uint64_t *sent);

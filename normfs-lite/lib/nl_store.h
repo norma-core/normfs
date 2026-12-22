@@ -16,6 +16,7 @@ struct nl_rule {                         // how much memory a queue gets; the fi
     const char *prefix;                  // of the name after the instance prefix; "" fits everything
     uint32_t page_size;
     uint32_t pages;                      // at least 2
+    uint32_t file_size, files;           // on disk: a new file after this many bytes, and how many files stay. files 0: memory only
 };
 
 struct nl_queue {
@@ -24,8 +25,10 @@ struct nl_queue {
     bool ready;                          // has its pages
     struct normfs_wal_ring ring;
     uint32_t max_record;
+    uint64_t start_id;                   // the first id of this life; what is before it is on disk
 };
 
+struct nl_disk;
 struct nl_store {
     struct nl_queue queues[NL_QUEUES];
     int queue_count;
@@ -39,6 +42,7 @@ struct nl_store {
     char instance_hex[65];
     void (*lock)(void *), (*unlock)(void *);     // may be NULL when one task does everything
     void *lock_arg;
+    struct nl_disk *disk;                // NULL: everything in memory only
 };
 
 struct nl_record { const uint8_t *data; uint32_t len; };

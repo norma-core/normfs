@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Sends the same requests to the real NormFS 0.4.12 and to the lite one and compares every answer byte by byte.
+"""Sends the same requests to the real NormFS 0.7.10 and to the lite one and compares every answer byte by byte.
 Usage in WSL: python3 test/compare.py [seed] [random operations]. Starts both servers on fresh data, stops them at the end."""
 import os, random, select, shutil, socket, struct, subprocess, sys, tempfile, time
 import pb
-REF = os.path.expanduser("~/normfs-lite-ref/normfs-0.4.12/target/release/normfs-server")
+REF = os.path.expanduser("~/normfs-lite-ref/normfs-0.7.10/target/release/normfs-server")
 LITE = os.path.expanduser("~/normfs-lite-ref/lite_server")
 seed = int(sys.argv[1]) if len(sys.argv) > 1 else 1
 rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 400
 rnd = random.Random(seed)
+DISK = "memory" not in sys.argv[4:]          # default: the lite one keeps 2 pages in memory and the rest in files
 
 class Client:
-    disk = 0
+    disk = lite_disk = 0
     def __init__(s, port):
+        s.port = port
         s.s = socket.create_connection(("127.0.0.1", port), 3); s.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         s.buf = b""; s.log = {}; s.open = True; s.n = 0
     def send(s, m):
@@ -31,9 +33,15 @@ class Client:
             if n:
                 k = pb.key(m); s.n += 1
                 # The real one also has files. A record it took from there says source 3 (disk) instead of 4 (memory): count it, compare the rest.
-                if k[0] == "read" and m[-2:] == b"\x60\x03" and dict(pb.fields(pb.fields(m)[0][1])).get(12) == 3: m = m[:-1] + b"\4"; Client.disk += 1
+                if k[0] == "read" and m[-2:] == b"\x60\x03" and dict(pb.fields(pb.fields(m)[0][1])).get(12) == 3: m = m[:-1] + b"\4"; Client.disk += s.port == PA; Client.lite_disk += s.port == PB
+                if k[0] == "setup": m = no_peer(m)
                 s.log.setdefault(k, []).append(b"ping" if k[0] == "ping" else m)
         return True
+
+def no_peer(m):
+    """The real one also tells its 48-byte mesh id; the lite one has none yet. Everything else must be equal."""
+    f = pb.fields(pb.fields(m)[0][1]); assert all(len(v) == 48 for a, v in f if a == 4)
+    return pb.ln(1, b"".join(pb.num(a, v) if isinstance(v, int) else pb.ln(a, v) for a, v in f if a != 4))
 
 class Pair:
     """One client on each server"""
@@ -137,7 +145,7 @@ def randomly():
         if bad: break
     for c in [p] + side: c.quiet("random"); c.close()
 
-tmp = tempfile.mkdtemp(prefix="normfs-cmp-"); base = 20000 + (os.getpid() * 4) % 20000; PA, PB = base, base + 1; procs = []
+tmp = tempfile.mkdtemp(prefix="normfs-cmp-"); os.mkdir(tmp + ".d"); base = 30000 + (os.getpid() * 4) % 2700; PA, PB = base, base + 1; procs = []
 def up(port):
     for _ in range(200):
         try: socket.create_connection(("127.0.0.1", port), 1).close(); return
@@ -148,12 +156,12 @@ try:
     c = Client(PA); c.send(pb.setup(1))
     while not c.log: c.pump(0.1)
     inst = dict(pb.fields(pb.fields(c.log[("setup", 1)][0])[0][1]))[2].hex()
-    procs.append(subprocess.Popen([LITE, str(PB), "0", inst, "", "262144", "16"], stdout=subprocess.DEVNULL, stderr=open(tmp + ".lite", "w"))); up(PB)
+    procs.append(subprocess.Popen([LITE, str(PB), "0", inst, "", "262144", *(["2", tmp + ".d"] if DISK else ["16"])], stdout=subprocess.DEVNULL, stderr=open(tmp + ".lite", "w"))); up(PB)
     t = time.time(); parts = sys.argv[3].split(",") if len(sys.argv) > 3 else ["fixed", "follows", "broken", "randomly"]
     for part in parts: globals()[part]()
     if procs[1].poll() is not None: bad.append("lite died"); print("LITE DIED\n" + open(tmp + ".lite").read()[:3000])
-    print(f"seed {seed}: {good} requests answered the same, {len(bad)} failed, {Client.disk} records came from disk on the real side, {time.time() - t:.0f} s")
+    print(f"seed {seed}: {good} requests answered the same, {len(bad)} failed, {Client.disk} records came from disk on the real side, {Client.lite_disk} on the lite side, {time.time() - t:.0f} s")
 finally:
     for x in procs: x.terminate(); x.wait()
-    shutil.rmtree(tmp, ignore_errors=True); [os.path.exists(tmp + e) and os.remove(tmp + e) for e in (".log", ".lite")]
+    shutil.rmtree(tmp, ignore_errors=True); shutil.rmtree(tmp + ".d", ignore_errors=True); [os.path.exists(tmp + e) and os.remove(tmp + e) for e in (".log", ".lite")]
 sys.exit(1 if bad else 0)

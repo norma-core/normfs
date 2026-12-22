@@ -1,5 +1,6 @@
 #include "nl_store.h"
 #include <string.h>
+#include "nl_disk.h"
 #include "normfs/queue_name.h"
 #include "normfs/wal_entry.h"
 
@@ -37,29 +38,7 @@ static size_t full_name(const struct nl_store *s, const char *name, size_t len, 
     return normfs_queue_name_canonical((const uint8_t *)tmp, n + len, (uint8_t *)out);
 }
 
-int nl_queue_open(struct nl_store *s, const char *name, size_t len)
-{
-    char full[NL_NAME_MAX];
-    size_t n = full_name(s, name, len, full);
-    if (n == 0 || !normfs_queue_name_ok((const uint8_t *)full, n, 0)) return -1;
-    lock(s);
-    int q = 0;
-    while (q < s->queue_count && (s->queues[q].name_len != n || memcmp(s->queues[q].name, full, n) != 0)) q++;
-    if (q == s->queue_count) {
-        if (q == NL_QUEUES) {
-            q = -1;
-        } else {
-            memcpy(s->queues[q].name, full, n);
-            s->queues[q].name_len = (uint16_t)n;
-            s->queue_count++;
-        }
-    }
-    unlock(s);
-    return q;
-}
-
-// Cuts the queue's pages from the arena.
-static bool give_pages(struct nl_store *s, struct nl_queue *q)
+static const struct nl_rule *rule_for(const struct nl_store *s, const struct nl_queue *q)
 {
     const char *shortName = q->name;
     size_t n = q->name_len;
@@ -67,17 +46,58 @@ static bool give_pages(struct nl_store *s, struct nl_queue *q)
         shortName += 66;
         n -= 66;
     }
-    const struct nl_rule *r = NULL;
-    for (int i = 0; i < s->rule_count && !r; i++) {
+    for (int i = 0; i < s->rule_count; i++) {
         size_t p = strlen(s->rules[i].prefix);
-        if (p <= n && memcmp(shortName, s->rules[i].prefix, p) == 0) r = &s->rules[i];
+        if (p <= n && memcmp(shortName, s->rules[i].prefix, p) == 0) return &s->rules[i];
     }
+    return NULL;
+}
+
+static int lookup(struct nl_store *s, const char *full, size_t n)
+{
+    lock(s);
+    int q = 0;
+    while (q < s->queue_count && (s->queues[q].name_len != n || memcmp(s->queues[q].name, full, n) != 0)) q++;
+    if (q == s->queue_count) q = -1;
+    unlock(s);
+    return q;
+}
+
+int nl_queue_open(struct nl_store *s, const char *name, size_t len)
+{
+    char full[NL_NAME_MAX];
+    size_t n = full_name(s, name, len, full);
+    if (n == 0 || !normfs_queue_name_ok((const uint8_t *)full, n, 0)) return -1;
+    int q = lookup(s, full, n);
+    if (q >= 0) return q;
+    if (s->disk && s->disk->cfg.lock) s->disk->cfg.lock(s->disk->cfg.lock_arg);  // one task at a time begins a queue
+    q = lookup(s, full, n);
+    if (q < 0 && s->queue_count < NL_QUEUES) {
+        q = s->queue_count;                              // nobody sees it before queue_count grows
+        struct nl_queue *u = &s->queues[q];
+        memcpy(u->name, full, n);
+        u->name[n] = 0;
+        u->name_len = (uint16_t)n;
+        const struct nl_rule *r = rule_for(s, u);
+        u->start_id = s->disk && r ? nl_disk_open(s, q, r->file_size, r->files) : 0;
+        lock(s);
+        s->queue_count++;
+        unlock(s);
+    }
+    if (s->disk && s->disk->cfg.unlock) s->disk->cfg.unlock(s->disk->cfg.lock_arg);
+    return q;
+}
+
+// Cuts the queue's pages from the arena.
+static bool give_pages(struct nl_store *s, struct nl_queue *q)
+{
+    const struct nl_rule *r = rule_for(s, q);
     if (!r || r->pages < 2 || s->pages_used + r->pages > NL_PAGES ||
         (uint64_t)r->pages * r->page_size > s->arena_len - s->arena_used) return false;
     struct normfs_wal_page *pages = &s->pages[s->pages_used];
     uint8_t *mem = s->arena + s->arena_used;
-    for (uint32_t i = 0; i < r->pages; i++) normfs_wal_page_init(&pages[i], mem + (size_t)i * r->page_size, r->page_size, i, 0);
-    normfs_wal_ring_init(&q->ring, pages, mem, r->pages, r->page_size, 0);
+    for (uint32_t i = 0; i < r->pages; i++) normfs_wal_page_init(&pages[i], mem + (size_t)i * r->page_size, r->page_size, i, q->start_id);
+    normfs_wal_ring_init(&q->ring, pages, mem, r->pages, r->page_size, q->start_id);
     s->pages_used += r->pages;
     s->arena_used += (size_t)r->pages * r->page_size;
     uint32_t max = r->page_size - 4;     // NormFS's max_record_len: the largest record whose frame fits an empty page
@@ -87,14 +107,20 @@ static bool give_pages(struct nl_store *s, struct nl_queue *q)
     return true;
 }
 
-// Empties the oldest page and goes on there. NormFS keeps what is not on disk yet; here the oldest page may always go.
+static size_t oldest_page(const struct normfs_wal_ring *ring)
+{
+    size_t oldest = ring->active;
+    for (size_t i = 0; i < ring->page_count; i++)
+        if (i != ring->active && (oldest == ring->active || ring->pages[i].first_entry_id < ring->pages[oldest].first_entry_id)) oldest = i;
+    return oldest;
+}
+
+// Empties the oldest page and goes on there. What it held is on disk: nl_append saw to that.
 static bool rotate(struct normfs_wal_ring *ring)
 {
     struct normfs_wal_ring_reusable_result f = normfs_wal_ring_find_reusable(ring);
     if (!f.found) {
-        size_t oldest = ring->active;
-        for (size_t i = 0; i < ring->page_count; i++)
-            if (i != ring->active && (oldest == ring->active || ring->pages[i].first_entry_id < ring->pages[oldest].first_entry_id)) oldest = i;
+        size_t oldest = oldest_page(ring);
         normfs_wal_ring_set_essential(ring, ring->pages[oldest].last_entry_id + 1);
         f = normfs_wal_ring_find_reusable(ring);
         if (!f.found) return false;
@@ -114,6 +140,14 @@ bool nl_append(struct nl_store *s, int queue, const struct nl_record *rec, size_
     for (size_t i = 0; ok && i < count; i++) {
         struct normfs_wal_ring_append_result r = normfs_wal_ring_try_append(&q->ring, rec[i].data, rec[i].len);
         if (r.status == NORMFS_WAL_RING_NEEDS_ROTATE) {
+            const struct normfs_wal_page *old = &q->ring.pages[oldest_page(&q->ring)];
+            if (s->disk && old->count > 0 && s->disk->q[queue].on && s->disk->q[queue].next <= old->last_entry_id) {
+                uint64_t expect = q->ring.next_entry_id, need = old->last_entry_id;
+                unlock(s);                               // the disk is behind: this task helps it, nothing is thrown away
+                nl_disk_make_room(s, queue, need);
+                lock(s);
+                if (q->ring.next_entry_id != expect) { ok = false; break; }      // another writer came between: ids would not be in a row
+            }
             ok = rotate(&q->ring);
             if (ok) r = normfs_wal_ring_try_append(&q->ring, rec[i].data, rec[i].len);
         }
@@ -127,8 +161,9 @@ bool nl_last_id(struct nl_store *s, int queue, uint64_t *last)
 {
     struct nl_queue *q = &s->queues[queue];
     lock(s);
-    bool ok = q->ready && q->ring.next_entry_id > 0;
-    if (ok) *last = q->ring.next_entry_id - 1;
+    uint64_t next = q->ready ? q->ring.next_entry_id : q->start_id;
+    bool ok = next > 0;
+    if (ok) *last = next - 1;
     unlock(s);
     return ok;
 }

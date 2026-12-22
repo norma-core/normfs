@@ -1,5 +1,6 @@
 #include "nl_session.h"
 #include <string.h>
+#include "nl_disk.h"
 #include "nl_math.h"
 #include "normfs.pb.h"
 #include "normfs/request.h"
@@ -21,6 +22,7 @@ void nl_conn_init(struct nl_conn *c, struct nl_store *s, const struct nl_clock *
     memset(c, 0, sizeof *c);
     c->store = s;
     c->clock = clock;
+    c->seeking = -1;
 }
 
 static struct nl_reply *reply(struct nl_conn *c, uint8_t kind, uint64_t id)
@@ -74,7 +76,7 @@ static void do_read(struct nl_conn *c, const uint8_t *msg, const struct normfs_r
         if (r->end > last) r->end = last;
         if (!any || r->next > last) { r->next = 1; r->end = 0; return; } // nothing to send
     }
-    if (any && r->next <= last && (!nl_first_id(c->store, queue, &first) || r->next < first)) r->fail = normfs_ReadResponse_Result_RR_NOT_FOUND;
+    if (any && r->next <= last && !nl_disk_first(c->store, queue, &first) && (!nl_first_id(c->store, queue, &first) || r->next < first)) r->fail = normfs_ReadResponse_Result_RR_NOT_FOUND;
 }
 
 enum nl_input nl_conn_input(struct nl_conn *c, const uint8_t *msg, size_t len, void *scratch)
@@ -120,6 +122,7 @@ static size_t put_reply(struct nl_conn *c, const struct nl_reply *r, uint8_t *ou
         setup.version = r->id;
         setup.instance_id_bytes = (struct gremlin_bytes){c->store->instance_id, 32};
         setup.instance_id = (struct gremlin_bytes){(const uint8_t *)c->store->instance_hex, 64};
+        setup.mesh_status = normfs_MeshStatus_MS_DISABLED;
         m.setup = &setup;
         break;
     case PING:
@@ -158,22 +161,40 @@ static size_t put_state(uint64_t read_id, normfs_ReadResponse_Result result, uin
 }
 
 // The record goes straight to its place in the message: everything before it has a size known in advance.
-static size_t put_entry(struct nl_conn *c, struct nl_read *r, uint8_t *out, size_t cap, bool *gone)
+enum entry { SENT, WAIT, GONE };
+static size_t put_entry(struct nl_conn *c, int i, uint8_t *out, size_t cap, enum entry *what, uint64_t *avail)
 {
+    struct nl_read *r = &c->reads[i];
     int64_t len = nl_read_copy(c->store, r->queue, r->next, out, 0);
-    if (len < 0) { *gone = true; return 0; }
+    bool disk = len < 0;
+    *what = SENT;
+    if (disk) {
+        if (c->seeking >= 0 && c->seeking != i) { *what = WAIT; return 0; }
+        uint32_t size;
+        enum nl_find f = nl_disk_find(c->store, r->queue, r->next, &size, avail);
+        c->seeking = f == NL_GONE ? -1 : i;
+        if (f != NL_FOUND) { *what = f == NL_GONE ? GONE : WAIT; return 0; }
+        len = size;
+    }
     uint8_t raw[8];
     nl_id_bytes(r->next, raw);
     normfs_Id id = {.raw = {raw, nl_id_size(r->next)}};
     static const uint8_t none[1];
     normfs_ReadResponse read = {.read_id = r->read_id, .result = normfs_ReadResponse_Result_RR_ENTRY, .id = &id,
-                                .data = {none, (size_t)len}, .data_source = normfs_ReadResponse_DataSource_DS_MEMORY};
+                                .data = {none, (size_t)len}, .data_source = disk ? normfs_ReadResponse_DataSource_DS_DISK_WAL : normfs_ReadResponse_DataSource_DS_MEMORY};
     normfs_ServerResponse m = {.read = &read};
     size_t n = normfs_response_size(&m);
     if (n > cap) return n;
     // data (field 11) is followed only by data_source: two bytes. Copy the record there first, then encode around it.
     uint8_t *at = out + n - 2 - (size_t)len;
-    if (len > 0 && nl_read_copy(c->store, r->queue, r->next, at, (size_t)len) != len) { *gone = true; return 0; }
+    if (disk) c->seeking = -1;
+    enum nl_copy got = disk ? nl_disk_copy(c->store, r->queue, r->next, at, (uint32_t)len)
+                            : nl_read_copy(c->store, r->queue, r->next, at, (size_t)len) == len ? NL_COPIED : NL_AGAIN;  // it left memory just now
+    if (got != NL_COPIED) {
+        *what = GONE;
+        *avail = got == NL_AGAIN ? r->next : nl_add(r->next, 1);
+        return 0;
+    }
     read.data.data = at;
     normfs_response_encode(&m, out, n);
     return n;
@@ -190,12 +211,14 @@ size_t nl_conn_output(struct nl_conn *c, uint8_t *out, size_t cap, void *scratch
         return n;
     }
     while (c->top > 0 && !c->reads[c->top - 1].used) c->top--;
+    if (c->seeking >= c->top || (c->seeking >= 0 && !c->reads[c->seeking].used)) c->seeking = -1;
+    c->waiting = false;
     for (int k = 0; k < c->top; k++) {
         int i = (c->turn + k) % c->top;
         struct nl_read *r = &c->reads[i];
         if (!r->used) continue;
         size_t n = 0;
-        bool over = false, gone = false;
+        bool over = false;
         if (!r->started) {
             n = put_state(r->read_id, normfs_ReadResponse_Result_RR_START, out, cap);
             if (n <= cap) r->started = true;
@@ -208,13 +231,14 @@ size_t nl_conn_output(struct nl_conn *c, uint8_t *out, size_t cap, void *scratch
         } else {
             uint64_t last;
             if (!nl_last_id(c->store, r->queue, &last) || r->next > last) continue;      // a follow that has caught up
-            n = put_entry(c, r, out, cap, &gone);
-            if (gone && r->follow) {                     // too slow: go on with the oldest record there is
-                uint64_t first;
-                if (!nl_first_id(c->store, r->queue, &first)) continue;
-                uint64_t to = nl_catch_up(r->next, r->step, first);
-                if (to == r->next) to = nl_add(to, r->step);     // damaged record: step over it
-                c->skipped++;
+            enum entry what;
+            uint64_t avail = 0, first;
+            n = put_entry(c, i, out, cap, &what, &avail);
+            if (what == WAIT) { c->waiting = true; continue; }
+            bool gone = what == GONE;
+            if (gone && (r->follow || nl_disk_first(c->store, r->queue, &first))) {      // go on with the next one there is
+                uint64_t to = nl_catch_up(r->next, r->step, avail);
+                if (to != r->next) c->skipped++;
                 r->next = to;
                 k--;
                 continue;
