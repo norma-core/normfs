@@ -86,7 +86,7 @@ else:
     d = tempfile.mkdtemp(); os.mkdir(d + "/www"); os.mkdir(d + "/www/assets"); open(d + "/secret", "w").write("s")
     open(d + "/www/index.html", "w").write("<html>"); open(d + "/www/index.html.gz", "w").write("GZ"); open(d + "/www/assets/a.js", "w").write("j" * 300000)
     port = 20000 + os.getpid() % 450 * 2
-    p = subprocess.Popen([os.path.expanduser("~/normfs-lite-ref/lite_server"), "0", str(port), "ab" * 32, d + "/www", "32768", "4"], stdout=subprocess.PIPE)
+    p = subprocess.Popen([os.environ.get("LITE") or os.path.expanduser("~/normfs-lite-ref/lite_server"), "0", str(port), "ab" * 32, d + "/www", "32768", "4"], stdout=subprocess.PIPE)
     p.stdout.readline()
     try: run(("127.0.0.1", port), True); ok(p.poll() is None, "server alive")
     finally: p.terminate(); p.wait(); subprocess.run(["rm", "-r", d])

@@ -40,6 +40,7 @@ struct nl_store {
     int rule_count;
     uint8_t instance_id[32];
     char instance_hex[65];
+    const uint8_t *volatile mesh_id;     // 48 bytes when a mesh endpoint runs next to it, else NULL
     void (*lock)(void *), (*unlock)(void *);     // may be NULL when one task does everything
     void *lock_arg;
     struct nl_disk *disk;                // NULL: everything in memory only

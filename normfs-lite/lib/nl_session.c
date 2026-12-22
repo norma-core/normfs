@@ -122,7 +122,8 @@ static size_t put_reply(struct nl_conn *c, const struct nl_reply *r, uint8_t *ou
         setup.version = r->id;
         setup.instance_id_bytes = (struct gremlin_bytes){c->store->instance_id, 32};
         setup.instance_id = (struct gremlin_bytes){(const uint8_t *)c->store->instance_hex, 64};
-        setup.mesh_status = normfs_MeshStatus_MS_DISABLED;
+        setup.mesh_status = c->store->mesh_id ? normfs_MeshStatus_MS_ENABLED : normfs_MeshStatus_MS_DISABLED;
+        if (c->store->mesh_id) setup.mesh_peer_id = (struct gremlin_bytes){c->store->mesh_id, 48};
         m.setup = &setup;
         break;
     case PING:

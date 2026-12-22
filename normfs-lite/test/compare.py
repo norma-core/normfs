@@ -4,7 +4,7 @@ Usage in WSL: python3 test/compare.py [seed] [random operations]. Starts both se
 import os, random, select, shutil, socket, struct, subprocess, sys, tempfile, time
 import pb
 REF = os.path.expanduser("~/normfs-lite-ref/normfs-0.7.10/target/release/normfs-server")
-LITE = os.path.expanduser("~/normfs-lite-ref/lite_server")
+LITE = os.environ.get("LITE") or os.path.expanduser("~/normfs-lite-ref/lite_server")
 seed = int(sys.argv[1]) if len(sys.argv) > 1 else 1
 rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 400
 rnd = random.Random(seed)

@@ -1,11 +1,11 @@
-"""Checks the records on a running board's card: board.py <ip> [check <file> | save <file>]
+"""Checks the records on a running board's card: board.py <ip[:port]> [check <file> | save <file>]
 Reads old pictures while the camera is live, checks every one, and measures how long a random old record takes.
 save/check: writes known records and remembers them; after a restart, check finds them again."""
 import json, random, socket, struct, sys, threading, time
 import pb
-ip = sys.argv[1]; sys.stdout.reconfigure(line_buffering=True)
+ip, port = (sys.argv[1].split(":") + [8888])[:2]; sys.stdout.reconfigure(line_buffering=True)
 class C:
-    def __init__(s): s.s = socket.create_connection((ip, 8888), 5); s.s.settimeout(30); s.b = b""; s.n = 0; threading.Thread(target=s.alive, daemon=True).start()
+    def __init__(s): s.s = socket.create_connection((ip, int(port)), 5); s.s.settimeout(30); s.b = b""; s.n = 0; threading.Thread(target=s.alive, daemon=True).start()
     def alive(s):                                            # NormFS closes a client that is silent for 10 s
         while True:
             time.sleep(3)

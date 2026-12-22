@@ -5,7 +5,7 @@ NormFS 0.7.10 protocol and writes NormFS's own log files, so existing clients wo
 open its folder. The same code runs on Linux for the tests.
 
 **State: parts 1 and 2 of 5.** Done: queues, protocol, WAL files. Not yet: store files (zstd, AES), signatures, full clean-up
-and recovery, S3, Mesh.
+and recovery, S3. The mesh is a component of its own: [mesh-lite](../mesh-lite).
 
 | Folder | What |
 |---|---|
@@ -45,7 +45,7 @@ What was written since the last sync (`sync_ms`) can be lost when the power goes
   goes on with the oldest record still in memory.
 - On FAT, queue names that differ only in upper and lower case would share a folder. Do not use such names there.
 - At most 64 queues, 1024 records in one write, 160 bytes in a full queue name; the record limit follows the queue's page size.
-- Records always go out uncompressed, also when the client accepts zstd. Mesh is reported as disabled, without a peer id.
+- Records always go out uncompressed, also when the client accepts zstd. The mesh is reported as disabled until `mesh_id` in the store is set.
 - Over WebSocket a request that holds the same part twice is ignored.
 
 ## Tests
