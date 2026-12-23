@@ -944,6 +944,9 @@ uint32_t nl_mesh_invite(const struct nl_mesh *m, char *out, uint32_t cap)
     return at;
 }
 
+void nl_mesh_keys(const struct nl_mesh *m, const uint8_t **sign, const uint8_t **contact) { *sign = m->pk; *contact = m->ek; }
+bool nl_mesh_sign(const struct nl_mesh *m, const uint8_t *d, uint32_t len, uint8_t *sig) { return mesh_crypto_sign(sig, m->seed, d, len) == MESH_OK; }
+
 bool nl_mesh_start(struct nl_mesh *m, const struct nl_mesh_config *cfg, uint64_t now)
 {
     memset(m, 0, sizeof *m);

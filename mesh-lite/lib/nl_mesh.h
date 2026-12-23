@@ -51,4 +51,6 @@ const uint8_t *nl_mesh_id(const struct nl_mesh *m);                       // 48 
 uint32_t nl_mesh_invite(const struct nl_mesh *m, char *out, uint32_t cap);     // SECRET: who has it, gets in. Add "?direct=ip:port"
 int nl_mesh_connected(const struct nl_mesh *m);
 int nl_mesh_relayed(const struct nl_mesh *m);                             // how many of them go through the relay
+void nl_mesh_keys(const struct nl_mesh *m, const uint8_t **sign, const uint8_t **contact);        // our public keys, 1952 and 1184 bytes; they never change
+bool nl_mesh_sign(const struct nl_mesh *m, const uint8_t *d, uint32_t len, uint8_t *sig);         // 3309 bytes, with our own key. From any task, with 24 kB of stack
 bool nl_mesh_on_relay(const struct nl_mesh *m, uint64_t now);             // the relay knows us, peers can find us there

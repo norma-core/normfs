@@ -147,6 +147,9 @@ uint32_t nl_disk_pack(struct nl_store *s);
 // Used by nl_store: begins a queue, returns the id its next record gets.
 uint64_t nl_disk_open(struct nl_store *s, int queue, uint32_t file_size, uint64_t limit, bool archive);
 void nl_disk_make_room(struct nl_store *s, int queue, uint64_t up_to);    // writes until record up_to is on disk
+// How much of the queue's memory holds records that are not on disk yet, in percent. At 100 nl_append has to wait for the disk.
+// Does not wait for the disk itself. A writer that can make its records smaller looks here.
+int nl_disk_waiting(struct nl_store *s, int queue);
 
 // Reading goes in small steps, so that one reader does not hold up the others.
 enum nl_find { NL_FOUND, NL_BUSY_YET, NL_GONE };

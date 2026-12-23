@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "crc32c_soft.h"
+#include "nl_disk.h"
 #include "nl_math.h"
 #include "nl_session.h"
 #include "normfs/crc32c.h"
@@ -106,6 +107,35 @@ int main(void)
     }
     OK(started == NL_FOLLOWS && refused == 3);
     OK(SEND("\x5a\x07\x08\x09\x12\x01w\x58\x01") == NL_OK && IS("\x5a\x02\x08\x09") && get() == 16 && IS("\x5a\x04\x08\x09\x10\x02"));
+
+    // How much waits for the disk: nothing without one, all pages when nothing was written, and only what is new after it
+    setup(64, 4, 64 * 4);
+    char dir[] = "/tmp/nl-waiting-XXXXXX";
+    static struct nl_disk d;
+    static _Alignas(512) uint8_t io[4096];
+    const struct nl_disk_config dc = {.root = mkdtemp(dir), .io = io, .io_cap = sizeof io, .mono_ms = t1};
+    add("q", "aaaaaaaaaaaaaaaaaaa0", 20);
+    OK(nl_disk_waiting(&s, 0) == 0);
+    setup(64, 4, 64 * 4);
+    static const struct nl_rule onDisk = {"", 64, 4, 4096, 65536};
+    s.rules = &onDisk;
+    s.rule_count = 1;
+    nl_disk_init(&d, &dc, &s);
+    OK(nl_disk_waiting(&s, 0) == 0 && nl_disk_waiting(&s, -1) == 0);
+    for (int i = 0; i < 8; i++) OK(add("q", "aaaaaaaaaaaaaaaaaaa0", 20) == (uint64_t)i);       // memory is full once
+    nl_disk_sync(&s);
+    OK(nl_disk_waiting(&s, 0) == 0);
+    for (int i = 0; i < 8; i++) { OK(add("q", "aaaaaaaaaaaaaaaaaaa0", 20) == (uint64_t)i + 8); OK(nl_disk_waiting(&s, 0) == (i / 2 + 1) * 25); }
+    nl_disk_sync(&s);
+    OK(nl_disk_waiting(&s, 0) == 0 && d.lost == 0);
+    OK(add("q", "aaaaaaaaaaaaaaaaaaa0", 20) == 16 && nl_disk_waiting(&s, 0) == 25);
+    d.q[0].on = false;                   // the card is gone: nobody has to wait for it
+    OK(nl_disk_waiting(&s, 0) == 0);
+    nl_disk_sync(&s);
+    char rm[80];
+    snprintf(rm, sizeof rm, "rm -r %s", dir);
+    OK(system(rm) == 0);
+    s.disk = NULL;
 
     // Damaged requests: nothing may crash or hang. The seeds are whole requests with bytes changed.
     static const char *const seed[] = {"\x0a\x02\x08\x01\x12\x04\x08\x07\x10\x05", "\x52\x0b\x08\x01\x12\x01w\x52\x01z\x52\x01y",

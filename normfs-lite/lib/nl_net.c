@@ -34,6 +34,7 @@ struct peer {
     uint8_t ctl[128];                    // one waiting pong or close
     uint8_t ctl_len;
     FILE *file;
+    uint32_t who;                        // waits for the answer of cfg.api
     struct nl_conn conn;
 };
 
@@ -44,6 +45,7 @@ struct nl_net {
     void *scratch;
     struct peer peers[NL_PEERS];
     uint64_t received, sent;
+    uint32_t asked;
 };
 
 void nl_net_bytes(const struct nl_net *n, uint64_t *received, uint64_t *sent) { *received = n->received; *sent = n->sent; }
@@ -181,6 +183,68 @@ static void answer(struct peer *p, const char *status)
     p->close_after = true;
 }
 
+// ---- the address that a program answers
+
+static void answer_json(struct nl_net *n, struct peer *p, int status, const char *error)       // error NULL: the JSON is in tx already, behind the room for the head
+{
+    enum { ROOM = 256 };
+    char head[ROOM], *json = (char *)p->tx + ROOM;
+    if (error) snprintf(json, n->cfg.tx_cap - ROOM, "{\"error\":\"%s\"}", error);
+    const char *t = status == 200 ? "200 OK" : status == 403 ? "403 Forbidden" : status == 405 ? "405 Method Not Allowed" : status == 503 ? "503 Service Unavailable" : "400 Bad Request";
+    int h = snprintf(head, sizeof head, "HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %u\r\nCache-Control: no-store\r\n"
+                                        "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n", t, (unsigned)strlen(json));
+    p->tx_at = (size_t)(ROOM - h);
+    memcpy(p->tx + p->tx_at, head, (size_t)h);
+    p->tx_end = ROOM + strlen(json);
+    p->close_after = true;
+    p->who = 0;
+}
+
+static void api_done(struct nl_net *n, struct peer *p)
+{
+    int status = 200;
+    if (n->cfg.api->done(p->who, &status, (char *)p->tx + 256, n->cfg.tx_cap - 256)) answer_json(n, p, status, NULL);
+}
+
+static bool from_here(const struct peer *p)              // the mesh connects to this machine's own port
+{
+    struct sockaddr_in a = {0};
+    socklen_t l = sizeof a;
+    return getpeername(p->fd, (struct sockaddr *)&a, &l) != 0 || (ntohl(a.sin_addr.s_addr) >> 24) == 127;
+}
+
+static bool is_api(const struct nl_net *n, const struct peer *p)
+{
+    const char *path = memchr(p->rx, ' ', 8);
+    size_t l = n->cfg.api ? strlen(n->cfg.api->path) : 0;
+    return l && path && path[1] == '/' && strncmp(path + 2, n->cfg.api->path, l) == 0 && strchr(" ?", path[2 + l]) && !from_here(p);
+}
+
+// False: the body is not all here yet. *used: how much of the input the request was.
+static bool api_request(struct nl_net *n, struct peer *p, size_t head, size_t *used)
+{
+    char *req = (char *)p->rx;
+    const char keep = req[head - 1];
+    size_t len, type_n, host_n, origin_n, body = 0;
+    *used = head;
+    if (strncmp(req, "GET ", 4) == 0) { n->cfg.api->get((char *)p->tx + 256, n->cfg.tx_cap - 256); answer_json(n, p, 200, NULL); return true; }
+    if (strncmp(req, "POST ", 5) != 0) { answer_json(n, p, 405, "Method not allowed."); return true; }
+    req[head - 1] = 0;                                   // the last byte of the empty line
+    const char *v = header(req, "Content-Length", &len);
+    for (size_t i = 0; v && i < len && body <= 4096; i++) body = v[i] >= '0' && v[i] <= '9' ? body * 10 + (size_t)(v[i] - '0') : 4097;
+    const char *type = header(req, "Content-Type", &type_n), *host = header(req, "Host", &host_n), *origin = header(req, "Origin", &origin_n);
+    bool own = type && type_n == 16 && !memcmp(type, "application/json", 16) && host && origin && origin_n == host_n + 7 && !memcmp(origin, "http://", 7) && !memcmp(origin + 7, host, host_n);
+    req[head - 1] = keep;
+    if (!own) { answer_json(n, p, 403, "Station setup must come from this page."); return true; }
+    if (!v || body == 0 || body > 4096 || head + body > n->cfg.rx_cap) { answer_json(n, p, 400, "Invalid setup request."); return true; }
+    if (p->rx_len < head + body) return false;
+    *used = head + body;
+    if (++n->asked == 0) n->asked = 1;
+    if (n->cfg.api->post(n->asked, req + head, body)) p->who = n->asked;
+    else answer_json(n, p, 503, "The station is still busy with the last request.");
+    return true;
+}
+
 static void http_request(struct nl_net *n, struct peer *p, size_t head)
 {
     char *req = (char *)p->rx;
@@ -210,7 +274,8 @@ static void http_request(struct nl_net *n, struct peer *p, size_t head)
     size_t pl = strlen(path);
     while (pl && path[pl - 1] == '/') path[--pl] = 0;
     // The viewer's own pages, as in the real station
-    bool page = pl == 0 || !strcmp(path, "history") || !strcmp(path, "st3215-bus-calibration") || !strcmp(path, "st3215-bind-motors");
+    bool page = pl == 0 || !strcmp(path, "history") || !strcmp(path, "st3215-bus-calibration") || !strcmp(path, "st3215-bind-motors") ||
+                (n->cfg.api && !from_here(p) && (!strcmp(path, "cloud") || !strcmp(path, "cloud-setup")));
     if (page) path = "index.html";
     FILE *f = open_asset(n, path, gzip, &zipped);
     long size = -1;
@@ -264,14 +329,18 @@ static bool step(struct nl_net *n, struct peer *p, uint64_t now)
     }
     if (p->kind == HTTP) {
         if (p->tx_at < p->tx_end) return false;
+        if (p->who) { api_done(n, p); return false; }
+        bool body = false;                               // the head is complete, its body is not
         for (size_t i = 0; i + 4 <= p->rx_len; i++) {
             if (memcmp(p->rx + i, "\r\n\r\n", 4) != 0) continue;
-            size_t head = i + 4;
-            http_request(n, p, head);
-            eat(p, 0, head);
+            size_t head = i + 4, used = head;
+            if (is_api(n, p)) {
+                if (!api_request(n, p, head, &used)) { body = true; break; }
+            } else http_request(n, p, head);
+            eat(p, 0, used);
             return p->kind == WS;
         }
-        if (p->rx_len > 4096) answer(p, "431 Request Header Fields Too Large");
+        if (!body && p->rx_len > 4096) answer(p, "431 Request Header Fields Too Large");
         else if (now - p->heard_ms > TCP_IDLE_MS) drop(p);
         return false;
     }

@@ -580,6 +580,21 @@ void nl_disk_make_room(struct nl_store *s, int queue, uint64_t up_to)
     unlock(d);
 }
 
+int nl_disk_waiting(struct nl_store *s, int queue)
+{
+    if (!s->disk || queue < 0 || queue >= s->queue_count) return 0;
+    const struct normfs_wal_ring *m = &s->queues[queue].ring;
+    size_t pages = 0, all = 0;
+    slock(s);
+    const struct nl_disk_queue *q = &s->disk->q[queue];
+    if (s->queues[queue].ready && q->on) {
+        all = m->page_count;
+        for (size_t i = 0; i < all; i++) pages += m->pages[i].count > 0 && m->pages[i].last_entry_id >= q->next;
+    }
+    sunlock(s);
+    return all ? (int)(pages * 100 / all) : 0;
+}
+
 // ---- reading
 
 bool nl_disk_first(struct nl_store *s, int queue, uint64_t *first)
