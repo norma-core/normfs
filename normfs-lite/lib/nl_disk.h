@@ -1,9 +1,25 @@
 #pragma once
-// Queues on disk, in NormFS's own log files (<root>/<queue>/wal/001.wal ...), so the real NormFS can open the folder.
+// Queues on disk, in NormFS's own files, so the real NormFS can open the folder: log files that grow (<root>/<queue>/wal/001.wal ...),
+// and store files (<root>/<queue>/store/001.store ...) that finished log files are packed into.
 // A page in memory already holds the bytes of the file, so writing is copying. Plain POSIX files: Linux, and FAT on ESP-IDF.
+#include "nl_crypto.h"
 #include "nl_store.h"
+#include "normfs/store_header.h"
 
 #define NL_CURSORS 6                     // places in files that readers keep
+
+// What store files need: the keys, and memory that the packer and the reader of compressed files share.
+struct nl_vault {
+    uint8_t seed[32], tr[64];            // filled by nl_vault_start
+    uint8_t *work;                       // 64-byte aligned
+    size_t work_cap;                     // at least nl_vault_work(). With more, files with a larger zstd window can be read too
+    // Signs with the ML-DSA-65 key made from nl_sign_seed ("external mu", see FIPS 204). 1: sig is ready, 0: call again later
+    // with the same arguments, they stay valid until then; -1: failed.
+    int (*sign)(void *arg, const uint8_t mu[64], uint8_t sig[NL_SIG]);
+    void *arg;
+};
+size_t nl_vault_work(void);
+void nl_vault_start(struct nl_vault *v, const uint8_t seed[32], const uint8_t *public_key, size_t len);
 
 struct nl_disk_config {
     const char *root;                    // must exist
@@ -15,6 +31,7 @@ struct nl_disk_config {
     void (*lock)(void *), (*unlock)(void *);     // the disk's own lock. Order: disk first, then the store's
     bool (*try_lock)(void *);            // may be NULL. With it a search does not wait while the disk is written: it comes back later
     void *lock_arg;
+    struct nl_vault *vault;              // may be NULL: no store files; a queue that has some then stays in memory
 };
 
 struct nl_disk_queue {
@@ -32,6 +49,8 @@ struct nl_disk_queue {
     bool dirty;
     uint64_t sync_at, used_at;
     int bad;                             // errors in a row
+    bool archive;
+    uint64_t pack_next;                  // log files before this one are packed, or stay as they are
 };
 
 struct nl_cursor {
@@ -41,9 +60,37 @@ struct nl_cursor {
     uint64_t file, id, limit;            // found: record id begins at off; the next file begins with limit
     uint32_t off;
     bool big;                            // the records are larger than a read: look only at their beginnings
+    bool store, squeezed, encrypted;     // a store file; a compressed one
+    uint32_t data_at, data_len;          // where its data is
     int fd;                              // -1 for the growing file, which is read through its own
     uint64_t used_at;
     bool busy;                           // somebody waits for the answer
+};
+
+struct nl_unpacker {                     // where the one decoder is
+    int queue;                           // -1: nowhere
+    uint64_t file;
+    void *zstd;
+    uint32_t read, in_at, in_len;        // the file: read so far, and what is not decoded yet
+    uint32_t win_at, win_len;            // unpacked bytes at hand
+    bool end, reached;
+    const void *owner;                   // the cursor that uses it
+    uint64_t since, used_at;
+};
+
+struct nl_packer {
+    int phase, queue, turn, in, out, failures;
+    uint64_t file, before, guess, records, waits, again_at;
+    uint32_t first, in_size, in_at, head_len, data_len, wait, hashed;
+    void *zstd;
+    uint8_t head[NORMFS_STORE_HEADER_V1_MAX_SIZE];
+    uint8_t num[8];                      // counting records: a size or a checksum that comes in pieces
+    uint32_t have, left, crc;
+    bool stopped, forced;                // forced: it has given way for long enough
+    struct nl_tag tag;
+    struct nl_shake hash;
+    int signs;
+    uint8_t mu[2][64], sig[2][NL_SIG];
 };
 
 struct nl_begin { uint64_t file, before; int queue; };       // file begins with record `before`
@@ -60,8 +107,20 @@ struct nl_disk {
     uint32_t io_off, io_len;
     bool refused;                        // the last search could not get the lock. Only the readers' task uses these two
     uint64_t refused_at;                 // since then
+    bool from_store;                     // the last record found lies in a store file. The readers' task only
+    struct nl_cipher cipher;             // set up for this file
+    int key_queue;
+    uint64_t key_file;
+    struct nl_unpacker un;
+    struct nl_packer pk;
+    uint64_t read_at;                    // the last search
+    uint32_t given_up;                   // times the packer left a file unfinished for a reader
+    bool packer_has_work;                // the packer uses the vault's memory now
+    uint32_t packed;                     // store files made
+    uint64_t packed_from, packed_to;     // bytes before and after
     uint64_t written, lost;              // bytes written; records that never reached the disk
     uint32_t errors, slowest_ms;
+    uint32_t file_ms, find_ms, pack_ms;  // the longest that beginning a file, a step of a search and of the packer took
 };
 
 // Call after nl_store_init and before the first queue is opened.
@@ -70,8 +129,12 @@ void nl_disk_init(struct nl_disk *d, const struct nl_disk_config *cfg, struct nl
 bool nl_disk_step(struct nl_store *s);
 void nl_disk_sync(struct nl_store *s);           // everything is on disk when it returns
 
+// A small step of turning finished log files into store files. The same task as nl_disk_step.
+// Returns 0 when there is nothing to do now, else after how many ms to call again: longer while somebody reads.
+uint32_t nl_disk_pack(struct nl_store *s);
+
 // Used by nl_store: begins a queue, returns the id its next record gets.
-uint64_t nl_disk_open(struct nl_store *s, int queue, uint32_t file_size, uint32_t files);
+uint64_t nl_disk_open(struct nl_store *s, int queue, uint32_t file_size, uint32_t files, bool archive);
 void nl_disk_make_room(struct nl_store *s, int queue, uint64_t up_to);    // writes until record up_to is on disk
 
 // Reading goes in small steps, so that one reader does not hold up the others.

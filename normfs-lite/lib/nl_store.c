@@ -79,7 +79,7 @@ int nl_queue_open(struct nl_store *s, const char *name, size_t len)
         u->name[n] = 0;
         u->name_len = (uint16_t)n;
         const struct nl_rule *r = rule_for(s, u);
-        u->start_id = s->disk && r ? nl_disk_open(s, q, r->file_size, r->files) : 0;
+        u->start_id = s->disk && r ? nl_disk_open(s, q, r->file_size, r->files, r->archive) : 0;
         lock(s);
         s->queue_count++;
         unlock(s);

@@ -182,7 +182,8 @@ static size_t put_entry(struct nl_conn *c, int i, uint8_t *out, size_t cap, enum
     normfs_Id id = {.raw = {raw, nl_id_size(r->next)}};
     static const uint8_t none[1];
     normfs_ReadResponse read = {.read_id = r->read_id, .result = normfs_ReadResponse_Result_RR_ENTRY, .id = &id,
-                                .data = {none, (size_t)len}, .data_source = disk ? normfs_ReadResponse_DataSource_DS_DISK_WAL : normfs_ReadResponse_DataSource_DS_MEMORY};
+                                .data = {none, (size_t)len}, .data_source = !disk ? normfs_ReadResponse_DataSource_DS_MEMORY :
+                                               c->store->disk->from_store ? normfs_ReadResponse_DataSource_DS_DISK_STORE : normfs_ReadResponse_DataSource_DS_DISK_WAL};
     normfs_ServerResponse m = {.read = &read};
     size_t n = normfs_response_size(&m);
     if (n > cap) return n;

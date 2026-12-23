@@ -32,8 +32,13 @@ c = C(); st = dict(pb.fields(c.read("inference-states", tail=True)[0][1]))
 qs = {}
 for a, v in pb.fields(c.read("inference-states", tail=True)[0][1]):
     if a == 10: e = dict(pb.fields(v)); qs[e[1].decode()] = int.from_bytes(e[2], "little")
-for q, last in qs.items(): print(q[66:], "last id", last, ", oldest", c.read(q, 0, 1)[0][0])
-video = next(q for q in qs if "usbvideo" in q); last = qs[video]; oldest = c.read(video, 0, 1)[0][0]
+def oldest_of(q):                                            # the first ones may be deleted already
+    k = C(); k.n += 1; k.send(pb.read(k.n, q, offset=b"\0", limit=10 ** 9))
+    while True:
+        r, i, _, _ = k.one()
+        if i is not None or r >= 2: k.s.close(); return i
+for q, last in qs.items(): print(q[66:], "last id", last, ", oldest", oldest_of(q))
+video = next(q for q in qs if "usbvideo" in q); last = qs[video]; oldest = oldest_of(video)
 if len(sys.argv) > 3 and sys.argv[2] == "save":
     recs = [random.randbytes(random.choice((0, 5, 300, 9000, 30000))) for _ in range(12)]; ids = [c.write("test/board", [r])[0] for r in recs]
     json.dump({"ids": ids, "recs": [r.hex() for r in recs], "last": last, "oldest": oldest}, open(sys.argv[3], "w")); print("saved ids", ids[0], "-", ids[-1]); time.sleep(1.5); sys.exit()
