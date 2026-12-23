@@ -266,16 +266,11 @@ static bool pick(struct nl_store *s)
         if (q->pack_next >= (q->writing ? q->last_file : q->new_file)) continue;
         uint64_t f = q->pack_next, next = q->next;
         uint32_t size;
-        struct nl_info o;
         int fd = open(nl_path(s, i, f, false), O_RDONLY);
         if (fd < 0) { q->pack_next++; return true; }     // in a store file already
         if (nl_wal_head(fd, &k->before, &size) != HEAD_OK) { close(fd); q->pack_next++; return true; }
-        int old = open(nl_path(s, i, f, true), O_RDONLY);
-        if (old >= 0) {                                  // the power went between the last two steps: the store file is whole
-            bool same = nl_store_head(old, &o) == HEAD_OK && o.before == k->before && o.records > 0;
-            close(old);
-            if (same) { close(fd); nl_forget_cursors(d, i, f); nl_remove(s, i, f, false); q->pack_next++; return true; }
-        }
+        // A store file may be there too, when the power went between the last two steps. The log file is packed again all the same:
+        // that takes seconds, and nothing has to be believed about the other one.
         bool read = d->un.queue >= 0 && now - d->un.used_at < HOLD_MS;
         if (read && k->waits == 0) k->waits = now;
         k->forced = k->waits != 0 && now - k->waits >= PATIENCE_MS;
@@ -418,9 +413,9 @@ static bool publish(struct nl_store *s)
     if (bad) return false;
     tmp_path(d, tmp, sizeof tmp);
     char *to = (char *)nl_path(s, k->queue, k->file, true);
-    unlink(to);                                          // only a damaged one can be there; FAT does not replace it by itself
+    unlink(to);                                          // one from before the power went; FAT does not replace it by itself
     if (rename(tmp, to) != 0 && !(nl_make_dirs(to, strlen(d->cfg.root)) && rename(tmp, to) == 0)) return false;
-    // Only now the WAL file may go. When the power fails in between, both are there and the next start tidies up.
+    // Only now the WAL file may go. When the power fails in between, both are there and it is packed again.
     // Readers go on where they are: the unpacked bytes are the same ones.
     for (int i = 0; i < NL_CURSORS; i++) {
         struct nl_cursor *c = &d->cur[i];

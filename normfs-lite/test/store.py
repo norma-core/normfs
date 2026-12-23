@@ -71,9 +71,9 @@ try:
         f = stores(d, full("/k")); raw = subprocess.run([CHECK, "check", d, "/k", str(number(f[1])), f[1], T + "/w"], capture_output=True); ok(raw.returncode == 0, "unpack")
         for p in (f[1], f[2]):
             subprocess.run([CHECK, "check", d, "/k", str(number(p)), p, T + "/w"], check=True, capture_output=True); shutil.copy(T + "/w", p.replace("/store/", "/wal/").replace(".store", ".wal"))
-        os.truncate(f[2], rnd.choice((0, 5, 6640))); s = Server(d, size=40000); s.read("/k"); end_ = time.time() + 10
-        while len(wal(d, full("/k"))) > 1 and time.time() < end_: time.sleep(0.05)
-        ok(len(wal(d, full("/k"))) <= 1, "tidied up"); got, _ = s.read("/k"); same(all, got, "after tidying"); s.stop(); verify(d, "/k", all, 3)
+        os.truncate(f[2], rnd.choice((0, 5, 6640, 6660, os.path.getsize(f[2]) - 1, os.path.getsize(f[2]) // 2))); s = Server(d, size=40000); s.read("/k"); end_ = time.time() + 10
+        while wal(d, full("/k")) and time.time() < end_: time.sleep(0.05); s.send(b"")
+        ok(not wal(d, full("/k")), "tidied up"); got, _ = s.read("/k"); same(all, got, "after tidying"); s.stop(); verify(d, "/k", all, 3)
 
     if "3" in only:                                      # changed or cut store files: never a wrong record, never a crash, the rest is there
         d = new("c"); all = {}; s = Server(d, size=60000); put(s, "/t", all, 80); s.stop(); s = Server(d, size=60000); s.read("/t", 0, 1); packed(s, d, full("/t"), len(wal(d, full("/t"))) + len(stores(d, full("/t"))) - 1); s.stop()
