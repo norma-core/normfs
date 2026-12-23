@@ -24,6 +24,8 @@ struct nl_mesh_addr { uint8_t ip[4]; uint16_t port; bool relayed; uint8_t circui
 struct nl_mesh_config {
     uint8_t root_seed[32];               // the identity; the same bytes always give the same node id and invite
     uint16_t port;                       // our UDP port
+    uint32_t peers, streams;             // places for them, up to NL_MESH_PEERS and NL_MESH_STREAMS
+    bool relay_only;                     // talk through the relay only and tell nobody our addresses
     uint64_t wall_s;                     // the date in seconds, 0: unknown. Handshake numbers for new peers begin at 65536 times this, so they still grow after lost storage
     void *ctx;
     bool (*send)(void *ctx, const struct nl_mesh_addr *to, const uint8_t *d, uint32_t len);     // false: no room now, the rest waits
@@ -37,8 +39,9 @@ struct nl_mesh_config {
 };
 
 struct nl_mesh;
-uint32_t nl_mesh_size(void);
+uint32_t nl_mesh_size(uint32_t peers, uint32_t streams);        // the memory begins at a multiple of 16
 bool nl_mesh_start(struct nl_mesh *m, const struct nl_mesh_config *cfg, uint64_t now);       // now: milliseconds, never goes back
+void nl_mesh_stop(struct nl_mesh *m, uint64_t now);                       // says goodbye and wipes everything, the keys too. `closed` is not called
 void nl_mesh_receive(struct nl_mesh *m, const struct nl_mesh_addr *from, const uint8_t *d, uint32_t len, uint64_t now);
 #define NL_MESH_RELAYS 4
 // Where we are in the home network, and relays that know each other, for peers outside; the first to answer is used. Both may come later and change. The relay sees who talks to whom, never what.

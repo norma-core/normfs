@@ -17,7 +17,7 @@ nm "$B/aws0.o" | awk '$2=="T" && $3 ~ /^mesh_crypto_/ {print $3" aws_"substr($3,
 gcc $SAN $I $N/tests/test_mesh.c "$B"/obj/*.o "$B/libmb.a" -o "$B/test_mesh" & a=$!
 gcc $SAN $I pc/mesh_relay.c "$B"/obj/*.o "$B/libmb.a" -o "$B/mesh_relay"
 gcc $SAN $I pc/relay_probe.c "$B"/obj/*.o "$B/libmb.a" -o "$B/relay_probe"
-gcc $SAN $I pc/mesh_server.c "$B"/obj/*.o "$B/libmb.a" -o "$B/mesh_server"
+gcc $SAN $I pc/mesh_server.c "$B"/obj/*.o "$B/libmb.a" -lpthread -Wl,--wrap=mesh_initiator_start,--wrap=mesh_initiator_m2 -o "$B/mesh_server"
 gcc $SAN $I test/test_backend.c "$B"/obj/*.o "$B/aws.o" "$B/libmb.a" "$AWS" -lpthread -o "$B/test_backend" & b=$!
 wait $a; wait $b
 ( "$B/test_mesh" && echo "ok ncmesh's own tests" ) & a=$!; ( "$B/test_backend" ${1:-600} && echo "ok same as AWS-LC" ) & b=$!

@@ -11,13 +11,14 @@ reached over the encrypted mesh, at home directly and from outside through a rel
 | `lib/nl_mesh` | the endpoint: peers, pairing by invite, calls and new calls, byte streams, relay, the move from relay to direct. No sockets, no clock |
 | `lib/nl_cover` | ncmesh's outer layer on UDP |
 | `lib/nl_mesh_net` | the UDP socket, and one local TCP connection per stream: port 1 goes to NormFS, port 2 to the web page |
+| `lib/nl_viewer` | mesh port 3: lets a browser in that comes through NormaCore Cloud, with a temporary endpoint of its own |
 | `pc/`, `test/` | the endpoint and a small relay as PC programs, tests |
 
 ## Use
 
 An ESP-IDF component, like normfs-lite next door (`path: mesh-lite`). `firmware/main/mesh.c` of the station is a complete example: identity in
 NVS, peers in a flash partition, both saved by a task with its stack in internal memory. **Give the mesh task 48 kB of stack** (PSRAM will do);
-pairing through a relay uses 34 kB. The endpoint takes 870 kB of PSRAM for 4 peers and 6 streams (`NL_MESH_PEERS`, `NL_MESH_STREAMS`).
+pairing through a relay uses 34 kB. The endpoint takes 870 kB of PSRAM for 4 peers and 6 streams (at most `NL_MESH_PEERS` and `NL_MESH_STREAMS`; the config can ask for fewer: 73 kB per peer, 80 kB per stream).
 
 `save` must have the data on flash when it returns true: the counters in it keep old handshakes from working again. With a peer
 connected there is one write every 2 minutes, so spread them.
@@ -49,4 +50,5 @@ sides, full house, wrong invites, junk, lost storage, relay, move to the direct 
 
 They run in Linux or WSL and need: the reference server of normfs-lite, mbedTLS sources (`MB`, from ESP-IDF), ncmesh's sources (`NCMESH`),
 and the client: `cp -r test/client ~/mesh-client && cd ~/mesh-client && cargo build --release`.
+`test/viewer.py` plays the cloud and its browser (`test/client/src/bin/cloud-viewer.rs`), also against a station as slow as a small board.
 `board_*.sh` and `board_back.py` do the same with a real board and take a file with its invite.

@@ -154,7 +154,7 @@ int main(int argc, char **argv)
         pthread_create(&copier, NULL, copy, &s);
     }
     static const struct nl_clock clock = {wall, mono};
-    struct nl_net_config cfg = {.tcp_port = (uint16_t)atoi(argv[1]), .web_port = (uint16_t)atoi(argv[2]), .rx_cap = 1 << 20,
+    struct nl_net_config cfg = {.tcp_port = (uint16_t)atoi(argv[1]), .web_port = (uint16_t)atoi(argv[2]), .files_port = (uint16_t)(getenv("FILES") ? atoi(getenv("FILES")) : 0), .rx_cap = 1 << 20,
                                 .tx_cap = rules[0].page_size + 64, .web_root = argc > 4 && argv[4][0] ? argv[4] : NULL, .clock = &clock};
     static void *mem;
     mem = malloc(nl_net_size(&cfg));

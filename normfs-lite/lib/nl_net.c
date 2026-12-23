@@ -31,6 +31,7 @@ struct peer {
     bool pieces, piece_text;
     uint64_t heard_ms, moved_ms;
     bool close_after;                    // close when tx is out
+    bool files;                          // from files_port
     bool bye;                            // the client closed the WebSocket
     bool refused;                        // more input may come: closing at once would cut the answer off
     uint64_t rest_ms;                    // so it is thrown away until then
@@ -44,7 +45,7 @@ struct peer {
 struct nl_net {
     struct nl_net_config cfg;
     struct nl_store *store;
-    int listen_tcp, listen_web;
+    int listen_tcp, listen_web, listen_files;
     void *scratch;
     struct peer peers[NL_PEERS];
     uint64_t received, sent;
@@ -60,13 +61,13 @@ size_t nl_net_size(const struct nl_net_config *cfg)
     return align(sizeof(struct nl_net)) + align(nl_scratch_size()) + NL_PEERS * (align(cfg->rx_cap) + align(cfg->tx_cap + HEAD_ROOM));
 }
 
-static int listen_on(uint16_t port)
+static int listen_on(uint16_t port, uint32_t address)
 {
     if (!port) return -1;
     int fd = socket(AF_INET, SOCK_STREAM, 0), one = 1;
     if (fd < 0) return -2;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_ANY)};
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(address)};
     if (bind(fd, (struct sockaddr *)&a, sizeof a) != 0 || listen(fd, 6) != 0) { close(fd); return -2; }
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     return fd;
@@ -87,9 +88,11 @@ struct nl_net *nl_net_start(void *mem, const struct nl_net_config *cfg, struct n
         n->peers[i].tx = p;
         p += align(cfg->tx_cap + HEAD_ROOM);
     }
-    n->listen_tcp = listen_on(cfg->tcp_port);
-    n->listen_web = listen_on(cfg->web_port);
-    if (n->listen_tcp >= -1 && n->listen_web >= -1) return n;
+    n->listen_tcp = listen_on(cfg->tcp_port, INADDR_ANY);
+    n->listen_web = listen_on(cfg->web_port, INADDR_ANY);
+    n->listen_files = listen_on(cfg->files_port, INADDR_LOOPBACK);
+    if (n->listen_tcp >= -1 && n->listen_web >= -1 && n->listen_files >= -1) return n;
+    if (n->listen_files >= 0) close(n->listen_files);
     if (n->listen_tcp >= 0) close(n->listen_tcp);
     if (n->listen_web >= 0) close(n->listen_web);
     return NULL;
@@ -151,7 +154,7 @@ static void welcome(struct nl_net *n, int listener, enum kind kind, uint64_t now
     setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof count);
     uint8_t *rx = p->rx, *tx = p->tx;
     memset(p, 0, offsetof(struct peer, conn));
-    *p = (struct peer){.kind = kind, .fd = fd, .rx = rx, .tx = tx, .heard_ms = now, .moved_ms = now};
+    *p = (struct peer){.kind = kind, .fd = fd, .rx = rx, .tx = tx, .heard_ms = now, .moved_ms = now, .files = listener == n->listen_files};
     if (kind == TCP) nl_conn_init(&p->conn, n->store, n->cfg.clock);
     tell(n, p, NL_LINK_OPEN, 0);
 }
@@ -275,12 +278,28 @@ static bool api_request(struct nl_net *n, struct peer *p, size_t head, size_t *u
     return true;
 }
 
+// What a browser from the cloud may read, as in the real station. Gives the file's name, NULL: nothing
+static const char *cloud_file(char *path, char *out, size_t cap)
+{
+    static const char *const page[] = {"", "history", "connections", "st3215-bus-calibration", "st3215-bind-motors", "index.html"};
+    static const char *const plain[] = {"favicon.svg", "favicon.ico", "logo.svg", "logo_with_text.svg"};
+    if (*path++ != '/') return NULL;
+    for (size_t i = 0; i < sizeof page / sizeof *page; i++) if (!strcmp(path, page[i])) return "mesh/index.html";
+    for (size_t i = 0; i < sizeof plain / sizeof *plain; i++) if (!strcmp(path, plain[i])) return path;
+    size_t l = strlen(path);
+    bool assets = !strncmp(path, "assets/", 7);
+    if (!assets && strncmp(path, "devices/", 8) && strncmp(path, "libav/", 6)) return NULL;
+    if (path[l - 1] == '/' || path[l - 1] == '.' || (l > 3 && !strcmp(path + l - 3, ".gz")) || strstr(path, "//") || strstr(path, "/.") || strpbrk(path, "\\%")) return NULL;
+    return !assets ? path : snprintf(out, cap, "mesh/%s", path) < (int)cap ? out : NULL;
+}
+
 static void http_request(struct nl_net *n, struct peer *p, size_t head)
 {
     char *req = (char *)p->rx;
     req[head - 1] = 0;                                   // the last byte of the empty line
     size_t len;
     const char *v = header(req, "Upgrade", &len);
+    if (p->files && (v || (strncmp(req, "GET ", 4) != 0 && strncmp(req, "HEAD ", 5) != 0))) { answer(p, "404 Not Found"); return; }
     if (has_word(v, v ? len : 0, "websocket")) {
         v = header(req, "Sec-WebSocket-Key", &len);
         if (!v || len == 0 || len > 64) { answer(p, "400 Bad Request"); return; }
@@ -300,12 +319,18 @@ static void http_request(struct nl_net *n, struct peer *p, size_t head)
     v = header(req, "Accept-Encoding", &len);
     bool gzip = has_word(v, v ? len : 0, "gzip"), zipped = false;
     path[strcspn(path, " ?#\r\n")] = 0;
+    char mapped[200];
+    if (p->files) {
+        const char *f = cloud_file(path, mapped, sizeof mapped);
+        if (!f) { answer(p, "404 Not Found"); return; }
+        if (f != path + 1) { if (f != mapped) snprintf(mapped, sizeof mapped, "%s", f); path = mapped; }
+    }
     while (*path == '/') path++;
     if (!n->cfg.web_root || strstr(path, "..") || strchr(path, '\\') || strchr(path, '%')) { answer(p, "404 Not Found"); return; }
     size_t pl = strlen(path);
     while (pl && path[pl - 1] == '/') path[--pl] = 0;
     // The viewer's own pages, as in the real station
-    bool page = pl == 0 || !strcmp(path, "history") || !strcmp(path, "connections") || !strcmp(path, "st3215-bus-calibration") || !strcmp(path, "st3215-bind-motors") ||
+    bool page = p->files ? false : pl == 0 || !strcmp(path, "history") || !strcmp(path, "connections") || !strcmp(path, "st3215-bus-calibration") || !strcmp(path, "st3215-bind-motors") ||
                 (n->cfg.api && !from_here(p) && (!strcmp(path, "cloud") || !strcmp(path, "cloud-setup")));
     if (page) path = "index.html";
     FILE *f = open_asset(n, path, gzip, &zipped);
@@ -322,7 +347,7 @@ static void http_request(struct nl_net *n, struct peer *p, size_t head)
         return;
     }
     // Files under assets/ carry a hash in the name; the 3D models never change.
-    const char *cache = !strncmp(path, "assets/", 7) || !strcmp(mime(path), "application/octet-stream") ? "public, max-age=31536000, immutable"
+    const char *cache = !strncmp(path, "assets/", 7) || !strncmp(path, "mesh/assets/", 12) || !strcmp(mime(path), "application/octet-stream") ? "public, max-age=31536000, immutable"
                                                                                                       : "no-store, no-cache, must-revalidate";
     p->tx_at = 0;
     p->tx_end = (size_t)sprintf((char *)p->tx, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %ld\r\n%sVary: Accept-Encoding\r\n"
@@ -518,8 +543,8 @@ void nl_net_poll(struct nl_net *n, int wait_ms)
     FD_ZERO(&in);
     FD_ZERO(&out);
     int top = -1;
-    int lis[2] = {n->listen_tcp, n->listen_web};
-    for (int i = 0; i < 2; i++) if (lis[i] >= 0) { FD_SET(lis[i], &in); if (lis[i] > top) top = lis[i]; }
+    int lis[3] = {n->listen_tcp, n->listen_web, n->listen_files};
+    for (int i = 0; i < 3; i++) if (lis[i] >= 0) { FD_SET(lis[i], &in); if (lis[i] > top) top = lis[i]; }
     uint64_t now = n->cfg.clock->mono_ns() / 1000000;
     for (int i = 0; i < NL_PEERS; i++) {
         struct peer *p = &n->peers[i];
@@ -549,4 +574,5 @@ void nl_net_poll(struct nl_net *n, int wait_ms)
     }
     if (n->listen_tcp >= 0 && FD_ISSET(n->listen_tcp, &in)) welcome(n, n->listen_tcp, TCP, now);
     if (n->listen_web >= 0 && FD_ISSET(n->listen_web, &in)) welcome(n, n->listen_web, HTTP, now);
+    if (n->listen_files >= 0 && FD_ISSET(n->listen_files, &in)) welcome(n, n->listen_files, HTTP, now);
 }

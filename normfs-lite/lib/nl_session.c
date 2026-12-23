@@ -222,7 +222,9 @@ size_t nl_conn_output(struct nl_conn *c, uint8_t *out, size_t cap, void *scratch
     // begins at the start of the file. If the reads took turns after every record, they would only ever search.
     if (c->holding >= 0) {
         const struct nl_read *h = &c->reads[c->holding];
-        if (c->holding >= c->top || !h->used || h->fail || h->next > h->end || c->clock->mono_ns() - c->held_ns > HOLD_NS) c->holding = -1;
+        uint64_t last;
+        if (c->holding >= c->top || !h->used || h->fail || h->next > h->end || c->clock->mono_ns() - c->held_ns > HOLD_NS ||
+            !nl_last_id(c->store, h->queue, &last) || h->next > last || nl_read_copy(c->store, h->queue, h->next, out, 0) >= 0) c->holding = -1;      // it needs no more from disk
     }
     for (int k = 0; k < c->top; k++) {
         int i = (c->turn + k) % c->top;

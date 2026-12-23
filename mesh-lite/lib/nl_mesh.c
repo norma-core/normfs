@@ -7,6 +7,7 @@
 #define PING_MS 250
 #define TIMEOUT_MS 8000                  // pings without an answer
 #define MIN_PINGS 3
+#define CALL_MS 4000                     // our call to a new peer is given this time before the next one
 #define PAIR_MS 15000                    // a new peer must finish the handshake in this time
 #define PART_MS 10000
 #define REDIAL_MS 60000                  // how long we call a lost peer ourselves
@@ -92,12 +93,13 @@ struct nl_mesh {
     mesh_node node;
     mesh_cookie_keys cookies;
     mesh_entry pool[POOL];
-    mesh_link links[NL_MESH_PEERS];      // links[i] belongs to peers[i]; the first `count` are in use
-    struct peer peers[NL_MESH_PEERS];
+    mesh_link *links;                    // links[i] belongs to peers[i]; the first `count` are in use. These three lie behind this struct
+    struct peer *peers;
+    struct stream *streams;
+    uint32_t max_peers, max_streams;
     uint32_t count, serial;
     struct counters old;
     struct part parts[PARTS];
-    struct stream streams[NL_MESH_STREAMS];
     struct gone gone[GONE];
     struct relay relay;
     uint8_t local_ip[4];
@@ -105,7 +107,11 @@ struct nl_mesh {
     uint8_t out[MESH_UDP_CAP], in[MESH_UDP_CAP], frame[MESH_UDP_CAP], wrap[MESH_UDP_CAP], seg[MESH_CHUNK];
 };
 
-uint32_t nl_mesh_size(void) { return sizeof(struct nl_mesh); }
+static uint32_t up16(size_t n) { return (uint32_t)(n + 15) & ~15u; }
+uint32_t nl_mesh_size(uint32_t peers, uint32_t streams)
+{
+    return up16(sizeof(struct nl_mesh)) + up16(peers * sizeof(mesh_link)) + up16(peers * sizeof(struct peer)) + up16(streams * sizeof(struct stream));
+}
 const uint8_t *nl_mesh_id(const struct nl_mesh *m) { return m->node.node_id; }
 static bool is_connected(const mesh_link *l) { return l->session.current < MESH_NO_SLOT; }
 static uint32_t least(uint32_t a, uint32_t b) { return a < b ? a : b; }
@@ -202,7 +208,7 @@ static void send_hints(struct nl_mesh *m, uint32_t i, bool ping, uint64_t now)
     const struct nl_mesh_addr home = {.ip = {m->local_ip[0], m->local_ip[1], m->local_ip[2], m->local_ip[3]}, .port = m->c.port}, *at[2] = {&home, &m->relay.seen};
     for (int k = 0; k < 2; k++) {
         wire_Endpoint w = {0};
-        if (at[k]->ip[0] == 0 || at[k]->port == 0) continue;
+        if (m->c.relay_only || at[k]->ip[0] == 0 || at[k]->port == 0) continue;
         w.ip = PB_BYTES(at[k]->ip, 4);
         w.port = at[k]->port;
         direct[h.direct_count++] = PB_BYTES(e[k], PB_WRITE(Endpoint, w, e[k], sizeof e[k]));
@@ -216,7 +222,7 @@ static void send_hints(struct nl_mesh *m, uint32_t i, bool ping, uint64_t now)
 
 static struct stream *find(struct nl_mesh *m, uint32_t serial, uint64_t id)
 {
-    for (int k = 0; k < NL_MESH_STREAMS; k++) if (m->streams[k].used && m->streams[k].peer == serial && m->streams[k].id == id) return &m->streams[k];
+    for (int k = 0; k < (int)m->max_streams; k++) if (m->streams[k].used && m->streams[k].peer == serial && m->streams[k].id == id) return &m->streams[k];
     return NULL;
 }
 
@@ -328,7 +334,7 @@ static void new_stream(struct nl_mesh *m, uint32_t i, const mesh_stream_header *
     uint32_t add = (uint32_t)least((uint32_t)((now - p->syn_at) / 50 > 32 ? 32 : (now - p->syn_at) / 50), 32);        // 20 a second, 32 at once
     if (add > 0) { p->syns = least(p->syns + add, 32); p->syn_at = now; }
     struct stream *s = NULL;
-    for (int k = 0; k < NL_MESH_STREAMS && !s; k++) if (!m->streams[k].used) s = &m->streams[k];
+    for (int k = 0; k < (int)m->max_streams && !s; k++) if (!m->streams[k].used) s = &m->streams[k];
     if (p->syns == 0 || (m->c.allowed && !m->c.allowed(p->s.id))) { send_reset(m, i, h->stream_id, now); return; }
     if (!s) return;                      // full: the peer asks again for 15 s, a place may come free
     p->syns--;
@@ -499,7 +505,7 @@ static bool store_peer(struct nl_mesh *m, struct peer *p)
 static void end_session(struct nl_mesh *m, uint32_t i, uint64_t now)
 {
     struct peer *p = &m->peers[i];
-    for (int k = 0; k < NL_MESH_STREAMS; k++) if (m->streams[k].used && m->streams[k].peer == p->serial) drop(m, &m->streams[k], true, true, now);
+    for (int k = 0; k < (int)m->max_streams; k++) if (m->streams[k].used && m->streams[k].peer == p->serial) drop(m, &m->streams[k], true, true, now);
     p->connected = false;
     p->pings = 0;
     p->lost = now;
@@ -534,7 +540,7 @@ static bool link_init(struct nl_mesh *m, uint32_t i)
 // MESH_NO_LINK: no place. A full house makes room by letting the peer go that was not seen for the longest time.
 static uint32_t add_peer(struct nl_mesh *m, const uint8_t *id, const uint8_t *contact, uint64_t now)
 {
-    if (m->count == NL_MESH_PEERS) {
+    if (m->count == m->max_peers) {
         uint32_t v = MESH_NO_LINK;
         for (uint32_t i = 0; i < m->count; i++)
             if (!is_connected(&m->links[i]) && (m->peers[i].stored || now - m->peers[i].created > PAIR_MS) && (v == MESH_NO_LINK || m->peers[i].used < m->peers[v].used)) v = i;
@@ -650,6 +656,10 @@ static void on_enroll(struct nl_mesh *m, const struct nl_mesh_addr *from, const 
         if (i == MESH_NO_LINK) return;
     } else if (memcmp(m->peers[i].s.ek, contact + MESH_PK_SIZE, MESH_KEM_PK_SIZE) != 0) return;
     if (is_connected(&m->links[i]) && m->peers[i].pings == 0) return;
+    // It asks again every 0.6 s until we are connected, and our side of a handshake may take longer than that: let the one that runs come to its end
+    const struct nl_mesh_addr *a = &m->peers[i].dial;
+    if (m->links[i].phase != MESH_LINK_IDLE && m->peers[i].dial_at && now - m->peers[i].last_dial < CALL_MS && a->relayed == from->relayed &&
+        memcmp(a->ip, from->ip, 4) == 0 && a->port == from->port && (!a->relayed || memcmp(a->circuit, from->circuit, 16) == 0)) return;
     m->peers[i].dial = *from;
     m->peers[i].dial_at = now;
     dial(m, i, now);
@@ -765,7 +775,7 @@ static void seek_direct(struct nl_mesh *m, uint32_t i, uint64_t now)
 {
     struct peer *p = &m->peers[i];
     struct nl_mesh_addr a;
-    if (p->hints == 0 || now < p->next_try || !route_now(m, i, &a) || !a.relayed) return;
+    if (m->c.relay_only || p->hints == 0 || now < p->next_try || !route_now(m, i, &a) || !a.relayed) return;
     p->next_try = now + (p->tries++ < 8 ? 500 : 10000);
     if (mesh_crypto_random(p->nonce, sizeof p->nonce) != MESH_OK) return;
     for (uint32_t k = 0; k < p->hints; k++) {
@@ -841,6 +851,7 @@ void nl_mesh_receive(struct nl_mesh *m, const struct nl_mesh_addr *from, const u
         nl_mesh_receive(m, &a, d + at, inner, now);
         return;
     }
+    if (m->c.relay_only && !from->relayed) return;
     uint8_t kind = mesh_enroll_datagram_kind(d, len);
     if (kind) { on_enroll(m, from, path, path_len, d, len, kind, now); return; }
     bool record = mesh_record_meta(d, len, sid, &number) == MESH_OK;
@@ -872,7 +883,7 @@ void nl_mesh_receive(struct nl_mesh *m, const struct nl_mesh_addr *from, const u
         p->dial_at = 0;
         p->tries = 0;
         p->next_try = now;
-        for (int k = 0; k < NL_MESH_STREAMS; k++) {              // are they still there on the new session?
+        for (int k = 0; k < (int)m->max_streams; k++) {              // are they still there on the new session?
             struct stream *t = &m->streams[k];
             if (t->used && t->peer == p->serial) { t->confirm = true; t->last_probe = 0; t->probe_wait = 200; }
         }
@@ -923,9 +934,9 @@ bool nl_mesh_poll(struct nl_mesh *m, uint64_t now)
         send_hints(m, i, true, now);
     }
     uint32_t busy = 0;
-    for (int k = 0; k < NL_MESH_STREAMS; k++) busy += m->streams[k].used;
+    for (int k = 0; k < (int)m->max_streams; k++) busy += m->streams[k].used;
     bool more = false;
-    for (int k = 0; k < NL_MESH_STREAMS && !m->blocked; k++) {
+    for (int k = 0; k < (int)m->max_streams && !m->blocked; k++) {
         struct stream *s = &m->streams[k];
         uint32_t i = s->used ? index_of(m, s->peer) : MESH_NO_LINK;
         if (i == MESH_NO_LINK) continue;
@@ -971,8 +982,14 @@ bool nl_mesh_sign(const struct nl_mesh *m, const uint8_t *d, uint32_t len, uint8
 
 bool nl_mesh_start(struct nl_mesh *m, const struct nl_mesh_config *cfg, uint64_t now)
 {
-    memset(m, 0, sizeof *m);
+    if (cfg->peers == 0 || cfg->peers > NL_MESH_PEERS || cfg->streams == 0 || cfg->streams > NL_MESH_STREAMS) return false;
+    memset(m, 0, nl_mesh_size(cfg->peers, cfg->streams));
     m->c = *cfg;
+    m->max_peers = cfg->peers;
+    m->max_streams = cfg->streams;
+    m->links = (mesh_link *)((uint8_t *)m + up16(sizeof *m));
+    m->peers = (struct peer *)((uint8_t *)m->links + up16(cfg->peers * sizeof(mesh_link)));
+    m->streams = (struct stream *)((uint8_t *)m->peers + up16(cfg->peers * sizeof(struct peer)));
     _Static_assert(sizeof(struct saved) <= NL_MESH_SLOT_CAP && sizeof(struct counters) <= NL_MESH_SLOT_CAP, "slot size");
     mesh_seed_derive(m->seed, cfg->root_seed);
     if (mesh_crypto_sign_public_key(m->pk, m->seed) != MESH_OK || mesh_crypto_kem_identity(m->ek, m->dk, cfg->root_seed) != MESH_OK) return false;
@@ -985,7 +1002,7 @@ bool nl_mesh_start(struct nl_mesh *m, const struct nl_mesh_config *cfg, uint64_t
     mesh_crypto_hmac_sha384(hash, (const uint8_t *)"mesh-contact-v1", 15, b, contact_bytes(m, b, sizeof b));
     memcpy(m->secret, hash, sizeof m->secret);
     if (!cfg->load(cfg->ctx, NL_MESH_PEERS, &m->old, sizeof m->old) || m->old.magic != MAGIC) memset(&m->old, 0, sizeof m->old);
-    for (int slot = 0; slot < NL_MESH_PEERS; slot++) {
+    for (int slot = 0; slot < (int)m->max_peers; slot++) {
         struct peer *p = &m->peers[m->count];
         *p = (struct peer){.serial = ++m->serial, .slot = slot, .stored = true, .created = now, .last_in = now, .used = now, .lost = now, .syns = 32, .syn_at = now};
         if (!cfg->load(cfg->ctx, slot, &p->s, sizeof p->s) || p->s.magic != MAGIC || p->s.floor == 0) continue;
@@ -995,4 +1012,15 @@ bool nl_mesh_start(struct nl_mesh *m, const struct nl_mesh_config *cfg, uint64_t
         if (!twice && link_init(m, m->count)) m->count++;
     }
     return true;
+}
+
+void nl_mesh_stop(struct nl_mesh *m, uint64_t now)
+{
+    for (uint32_t i = 0; i < m->count; i++) {
+        uint32_t n, path_len;
+        uint8_t path[MESH_PATH_MAX_SIZE];
+        if (is_connected(&m->links[i]) && mesh_link_route(&m->links[i], path, &path_len) == MESH_OK &&
+            mesh_link_close(&m->links[i], 1, m->out, sizeof m->out, &n, now) == MESH_OK) send_on(m, path, path_len, m->out, n);
+    }
+    mesh_crypto_wipe((uint8_t *)m, nl_mesh_size(m->max_peers, m->max_streams));
 }

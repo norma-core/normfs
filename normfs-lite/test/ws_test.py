@@ -80,13 +80,21 @@ def run(addr, web):
         h, b = http(addr, "HEAD /assets/a.js HTTP/1.1\r\n\r\n"); ok("Content-Length: 300000" in h and b == b"", "HEAD")
         for p in ("/nope", "/../secret", "/%2e%2e/secret", "/assets"): ok(" 404 " in http(addr, f"GET {p} HTTP/1.1\r\n\r\n")[0], "404 " + p)
         ok(" 405 " in http(addr, "POST / HTTP/1.1\r\n\r\n")[0], "405")
+        f = (addr[0], FILES); get = lambda p, h="", m="GET": http(f, f"{m} {p} HTTP/1.1\r\nHost: x\r\n{h}\r\n")      # the port for browsers from the cloud
+        for p in ("/", "/index.html", "/history", "/connections", "/st3215-bind-motors", "/?a=1"): h, b = get(p); ok(" 200 " in h and b == b"<mesh>" and "text/html" in h, "cloud page " + p)
+        h, b = get("/assets/m.js", "Accept-Encoding: gzip\r\n"); ok(" 200 " in h and b == b"MZ" and "ncoding: gzip" in h and "immutable" in h, "its script"); ok(get("/devices/d.stl")[1] == b"stl", "a model"); ok(get("/logo.svg")[1] == b"logo", "the logo")
+        for p in ("/assets/a.js", "/files.json", "/api", "/api/cloud-setup", "/cloud", "/cloud-setup", "/mesh/index.html", "/history/", "//", "/assets/", "/assets/m.js.gz", "/devices/../files.json", "/devices/./d.stl", "/devices//d.stl", "/devices/%2e%2e/files.json", "/x", "nothing", "/devices/.."):
+            ok(" 404 " in get(p)[0], "not for the cloud: " + p)
+        ok(" 404 " in get("/api", "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n")[0], "no WebSocket for the cloud"); ok(" 404 " in get("/", m="POST")[0], "no POST for the cloud"); h, b = get("/", m="HEAD"); ok(" 200 " in h and b == b"", "HEAD for the cloud")
     ok(" 431 " in http(addr, "GET / HTTP/1.1\r\nX: " + "a" * 5000)[0], "long header")
 if len(sys.argv) > 2: run((sys.argv[1], int(sys.argv[2])), False)
 else:
     d = tempfile.mkdtemp(); os.mkdir(d + "/www"); os.mkdir(d + "/www/assets"); open(d + "/secret", "w").write("s")
     open(d + "/www/index.html", "w").write("<html>"); open(d + "/www/index.html.gz", "w").write("GZ"); open(d + "/www/assets/a.js", "w").write("j" * 300000)
-    port = 20000 + os.getpid() % 450 * 2
-    p = subprocess.Popen([os.environ.get("LITE") or os.path.expanduser("~/normfs-lite-ref/lite_server"), "0", str(port), "ab" * 32, d + "/www", "32768", "4"], stdout=subprocess.PIPE)
+    os.mkdir(d + "/www/mesh"); os.mkdir(d + "/www/mesh/assets"); os.mkdir(d + "/www/devices")
+    for name, text in (("mesh/index.html", "<mesh>"), ("mesh/assets/m.js.gz", "MZ"), ("devices/d.stl", "stl"), ("logo.svg", "logo"), ("files.json", "{}")): open(f"{d}/www/{name}", "w").write(text)
+    port = 20000 + os.getpid() % 450 * 2; FILES = port + 1
+    p = subprocess.Popen([os.environ.get("LITE") or os.path.expanduser("~/normfs-lite-ref/lite_server"), "0", str(port), "ab" * 32, d + "/www", "32768", "4"], stdout=subprocess.PIPE, env={**os.environ, "FILES": str(FILES)})
     p.stdout.readline()
     try: run(("127.0.0.1", port), True); ok(p.poll() is None, "server alive")
     finally: p.terminate(); p.wait(); subprocess.run(["rm", "-r", d])

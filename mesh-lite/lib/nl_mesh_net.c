@@ -23,7 +23,7 @@ struct nl_mesh_net {
     uint8_t in[1500], packet[MESH_UDP_CAP + 16], out[2 * NL_COVER_CAP], buf[8 * 984];
     _Alignas(16) uint8_t mesh[];
 };
-uint32_t nl_mesh_net_size(void) { return (uint32_t)sizeof(struct nl_mesh_net) + nl_mesh_size(); }
+uint32_t nl_mesh_net_size(uint32_t peers, uint32_t streams) { return ((uint32_t)sizeof(struct nl_mesh_net) + nl_mesh_size(peers, streams) + 15) & ~15u; }
 struct nl_mesh *nl_mesh_net_mesh(struct nl_mesh_net *n) { return (struct nl_mesh *)n->mesh; }
 
 void nl_mesh_net_addresses(struct nl_mesh_net *n, uint32_t local_ip, const uint32_t *relay_ip, uint32_t relays, uint16_t relay_port)
@@ -53,7 +53,9 @@ static bool on_load(void *ctx, int slot, void *d, uint32_t len) { struct nl_mesh
 static bool on_open(void *ctx, int k, uint16_t port)
 {
     struct nl_mesh_net *n = ctx;
-    uint16_t to = port == 1 ? n->c.normfs_port : port == 2 ? n->c.web_port : 0;
+    uint8_t id[48];
+    uint64_t stream = nl_mesh_stream(nl_mesh_net_mesh(n), k, id);
+    uint16_t to = port == 1 ? n->c.normfs_port : port == 2 ? n->c.web_port : port == 3 && n->c.viewer_allowed && n->c.viewer_allowed(id) ? n->c.viewer_port : 0;
     int s = to ? socket(AF_INET, SOCK_STREAM, 0) : -1, one = 1;
     if (s < 0) return false;
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(to), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
@@ -61,11 +63,7 @@ static bool on_open(void *ctx, int k, uint16_t port)
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     if (connect(s, (struct sockaddr *)&a, sizeof a) != 0 && errno != EINPROGRESS) { close(s); return false; }
     socklen_t al = sizeof a;
-    if (n->c.opened && getsockname(s, (struct sockaddr *)&a, &al) == 0) {
-        uint8_t id[48];
-        uint64_t stream = nl_mesh_stream(nl_mesh_net_mesh(n), k, id);
-        n->c.opened(ntohs(a.sin_port), port, id, stream);
-    }
+    if (n->c.opened && port != 3 && getsockname(s, (struct sockaddr *)&a, &al) == 0) n->c.opened(nl_mesh_net_mesh(n), ntohs(a.sin_port), port, id, stream);
     n->tcp[k] = s;
     n->full[k] = n->ended[k] = n->finish[k] = false;
     n->dial[k] = n->now ? n->now : 1;
@@ -92,10 +90,13 @@ bool nl_mesh_net_start(struct nl_mesh_net *n, const struct nl_mesh_net_config *c
     for (int k = 0; k < NL_MESH_STREAMS; k++) n->tcp[k] = -1;
     n->udp = socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(cfg->mesh.port), .sin_addr.s_addr = htonl(INADDR_ANY)};
-    if (n->udp < 0 || bind(n->udp, (struct sockaddr *)&a, sizeof a) != 0) return false;
+    socklen_t al = sizeof a;
+    if (n->udp < 0) return false;
+    if (bind(n->udp, (struct sockaddr *)&a, sizeof a) != 0 || getsockname(n->udp, (struct sockaddr *)&a, &al) != 0) { close(n->udp); return false; }
     fcntl(n->udp, F_SETFL, fcntl(n->udp, F_GETFL, 0) | O_NONBLOCK);
     struct nl_mesh_config c = cfg->mesh;
     c.ctx = n;
+    c.port = ntohs(a.sin_port);                                  // 0 was asked for: any free one
     c.send = on_send;
     c.save = on_save;
     c.load = on_load;
@@ -103,7 +104,18 @@ bool nl_mesh_net_start(struct nl_mesh_net *n, const struct nl_mesh_net_config *c
     c.recv = on_recv;
     c.finished = on_finished;
     c.closed = on_closed;
-    return nl_mesh_start(nl_mesh_net_mesh(n), &c, now);
+    if (nl_mesh_start(nl_mesh_net_mesh(n), &c, now)) return true;
+    close(n->udp);
+    return false;
+}
+
+void nl_mesh_net_stop(struct nl_mesh_net *n, uint64_t now)
+{
+    n->now = now;
+    for (int k = 0; k < NL_MESH_STREAMS; k++) if (n->tcp[k] >= 0) close(n->tcp[k]);
+    nl_mesh_stop(nl_mesh_net_mesh(n), now);
+    close(n->udp);
+    memset(n, 0, sizeof *n);
 }
 
 void nl_mesh_net_poll(struct nl_mesh_net *n, uint64_t (*now_ms)(void), int wait_ms)
@@ -137,6 +149,7 @@ void nl_mesh_net_poll(struct nl_mesh_net *n, uint64_t (*now_ms)(void), int wait_
         if (any > 0 && FD_ISSET(s, &w)) {
             if (getsockopt(s, SOL_SOCKET, SO_ERROR, &bad, &bl) == 0 && bad == 0) {
                 n->dial[k] = 0;
+                if (n->c.connected) n->c.connected(s);
                 if (n->finish[k]) shutdown(s, SHUT_WR);
                 continue;
             }
