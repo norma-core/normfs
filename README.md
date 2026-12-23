@@ -570,8 +570,13 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.10** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.11** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.11 raises the Rust server’s minimum ncmesh version to 0.3.2
+and updates the Go client to the same revision. If a silent peer starts
+responding again, the server and client cancel the pending reconnect and
+keep the live session.
 
 Version 0.7.10 uses ncmesh 0.3.0 in the Rust server and Go client.
 Peers exchange direct connection hints inside the encrypted session.
