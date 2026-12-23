@@ -88,7 +88,7 @@ try:
     if "4" in only:                                      # old files go away, packed or not
         d = new("f"); s = Server(d, size=50000, files=5); all = {}
         for _ in range(4): put(s, "/o", all, 50); time.sleep(0.1)
-        f = [number(p) for p in wal(d, full("/o")) + stores(d, full("/o"))]; ok(len(set(f)) <= 5, f"{f}"); got, _ = s.read("/o"); low = min(got); ok(low > 0, "the beginning is gone")
+        f = sum(map(os.path.getsize, wal(d, full("/o")) + stores(d, full("/o")))); ok(100000 < f <= 250000, f"{f} bytes"); got, _ = s.read("/o"); low = min(got); ok(low > 0, "the beginning is gone")
         same({i: all[i] for i in all if i >= low}, got, "what is left"); s.stop(); r = Server(d, True); got, _ = r.read("/o"); same({i: all[i] for i in all if i >= min(got)}, got, "the real one"); r.stop()
 
     if "5" in only:                                      # many readers at once, in many files, with the least memory, while it packs
@@ -120,7 +120,7 @@ try:
 
     if "6" in only:                                      # more than 4095 store files; files made by the real one with a page as a file
         d = new("h"); n = 4110
-        s = Server(d, size=16, env={"FAST": "1"}); [ok(s.write("/n", [b"%d" % (i * 50 + j) for j in range(50)])[0] == i * 50, "id") for i in range(n)]
+        s = Server(d, size=16, env={"FAST": "1", "GATHER": "0"}); [ok(s.write("/n", [b"%d" % (i * 50 + j) for j in range(50)])[0] == i * 50, "id") for i in range(n)]
         packed(s, d, full("/n"), n - 1, 40); f = stores(d, full("/n")); ok(len(f) >= n - 1, f"{len(f)} store files"); ok(os.path.exists(f"{d}/{full('/n')}/store/001/000.store"), "001/000")
         got, _ = s.read("/n", 4090 * 50, 1000); same({i: b"%d" % i for i in range(4090 * 50, 4110 * 50)}, got, "many files"); s.stop(); s = Server(d, size=16); ok(s.write("/n", [b"z"]) == [n * 50], "goes on"); s.stop()
         d = new("i"); all = {}; r = Server(d, True, args=("--persist", "store", "--mem-page-size", "1MiB")); put(r, "/p", all, 250); r.stop(); s = Server(d); got, src = s.read("/p"); all = {i: all[i] for i in range(len(got))}

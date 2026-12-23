@@ -4,8 +4,7 @@ A small NormFS server in plain C for the ESP32-S3 (32-bit, its own code allocate
 NormFS 0.7.10 protocol and writes NormFS's own log and store files, so existing clients work with it unchanged and the real NormFS can
 open its folder. The same code runs on Linux for the tests.
 
-**State: parts 1 to 4 of 5.** Done: queues, protocol, WAL files, store files (zstd, AES-256-GCM, ML-DSA-65 signatures). Not yet:
-full clean-up and recovery, S3. The mesh is a component of its own: [mesh-lite](../mesh-lite).
+**State:** queues, protocol, WAL files, store files (zstd, AES-256-GCM, ML-DSA-65 signatures), clean-up and recovery are done. Not yet: S3. The mesh is a component of its own: [mesh-lite](../mesh-lite).
 
 | Folder | What |
 |---|---|
@@ -37,9 +36,15 @@ for ever and another one `nl_disk_step` and `nl_disk_pack`. `pc/lite_server.c` i
 
 ## Files
 
-`<root>/<queue>/wal/001.wal`, the V1 format. A new file begins at every start and when the last one is full; when a queue has more
-files than its rule allows, the oldest goes. At a start the newest file is read through to find the last whole record.
-What was written since the last sync (`sync_ms`) can be lost when the power goes. When the card fails, the queue goes on in memory.
+`<root>/<queue>/wal/001.wal`, the V1 format. A new file begins at every start and when the last one is full. At a start the newest file is read through to find the last whole record.
+What was written since the last sync (`sync_ms`, plus `gather_ms` in which small records wait for more) can be lost when the power goes.
+
+**Clean-up.** The rule of a queue has a limit in bytes for its log and store files together, as in NormFS; above it the oldest file goes, but
+three files always stay. NormFS trusts that the disk is large enough. Here `keep_free` in the config is a second limit: with less free
+space, or when a write finds the disk full, the queue with the most bytes loses its oldest file, whatever its rule says.
+
+**Recovery.** Half-made store files in `<root>/tmp` are deleted at a start. After five errors in a row a queue goes on in memory only,
+and tries the disk again every 30 s.
 
 ## Store files
 
@@ -65,6 +70,7 @@ On an ESP32-S3 at 240 MHz a file of 0.7 MB takes about 1.5 s when nothing else r
 - A queue that has store files but no vault is kept in memory only.
 - When the disk is behind, the writer helps it and waits. With no disk, the oldest page goes, and a follower that is too slow
   goes on with the oldest record still in memory.
+- NormFS locks its folder against a second process and writes a note to its log when ids have a gap; neither is done here.
 - On FAT, queue names that differ only in upper and lower case would share a folder. Do not use such names there.
 - At most 64 queues, 1024 records in one write, 160 bytes in a full queue name; the record limit follows the queue's page size.
 - Records always go out uncompressed, also when the client accepts zstd. The mesh is reported as disabled until `mesh_id` in the store is set.

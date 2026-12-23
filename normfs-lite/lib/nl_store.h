@@ -16,7 +16,8 @@ struct nl_rule {                         // how much memory a queue gets; the fi
     const char *prefix;                  // of the name after the instance prefix; "" fits everything
     uint32_t page_size;
     uint32_t pages;                      // at least 2
-    uint32_t file_size, files;           // on disk: a new file after this many bytes, and how many files stay. files 0: memory only
+    uint32_t file_size;                  // on disk: a new file after this many bytes
+    uint64_t limit;                      // the most all its files may take; the oldest go. At least 3 files. 0: memory only
     bool archive;                        // finished files are compressed, encrypted and signed. Needs the disk's vault
 };
 

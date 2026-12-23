@@ -18,6 +18,9 @@ for s in 4 5 6 7; do job random$s python3 test/compare.py $s 2500 randomly; done
 job fixed-memory python3 test/compare.py 1 1 fixed memory
 job random-memory python3 test/compare.py 8 2500 randomly memory
 for s in 1 2 3; do job disk$s python3 test/disk.py $s; done
+for s in 1 2; do job full$s python3 test/full.py $((s + 18)); done
+# Small records gathered before they are written, as on the board
+job disk4-gather env GATHER=60 python3 test/disk.py 4; job full3-gather env GATHER=60 python3 test/full.py 21; job random9-gather env GATHER=60 python3 test/compare.py 9 2500 randomly
 job keys python3 test/test_crypto.py "$T/tc"
 for s in 1 2 3 4 5 6; do job store$s python3 test/store.py $((s + 9)) $s; done
 for n in "${!P[@]}"; do wait ${P[$n]} && r=ok || { r=FAILED; F=1; }; echo "$r $n: $(head -c 1500 "$T/$n")"; done

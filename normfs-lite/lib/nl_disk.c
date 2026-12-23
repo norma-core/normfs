@@ -17,11 +17,40 @@
 #define BUSY_MS 2000                     // a reader that does not come back this long gives its cursor away
 #define TURN_MS 100                      // a search that was refused this long waits for its turn, or a busy writer would shut it out
 #define IDLE_MS 10000                    // a file without news this long is closed
+#ifndef RETRY_MS
+#define RETRY_MS 30000                   // after too many errors a queue lives in memory this long, then the card gets another chance
+#endif
 
 static void lock(struct nl_disk *d) { if (d->cfg.lock) d->cfg.lock(d->cfg.lock_arg); }
 static void unlock(struct nl_disk *d) { if (d->cfg.unlock) d->cfg.unlock(d->cfg.lock_arg); }
 static void slock(struct nl_store *s) { if (s->lock) s->lock(s->lock_arg); }
 static void sunlock(struct nl_store *s) { if (s->unlock) s->unlock(s->lock_arg); }
+
+static void list(const char *path, void (*seen)(void *arg, const char *name, uint64_t size), void *arg)
+{
+    DIR *dir = opendir(path);
+    if (!dir) return;
+    char full[NL_NAME_MAX + 160];
+    for (struct dirent *e; (e = readdir(dir));) {
+        struct stat st = {0};
+        if (strlen(e->d_name) > 16) continue;            // no file of ours
+        if (strchr(e->d_name + 1, '.')) { snprintf(full, sizeof full, "%s/%s", path, e->d_name); stat(full, &st); }
+        seen(arg, e->d_name, (uint64_t)st.st_size);
+    }
+    closedir(dir);
+}
+
+static void seen_tmp(void *arg, const char *name, uint64_t size)
+{
+    struct nl_disk *d = arg;
+    size_t n = strlen(d->path), len = strlen(name);
+    (void)size;
+    if (len < 5 || strcasecmp(name + len - 4, ".tmp") != 0 || n + len + 2 > sizeof d->path) return;
+    d->path[n] = '/';
+    memcpy(d->path + n + 1, name, len + 1);
+    unlink(d->path);
+    d->path[n] = 0;
+}
 
 void nl_disk_init(struct nl_disk *d, const struct nl_disk_config *cfg, struct nl_store *s)
 {
@@ -33,6 +62,9 @@ void nl_disk_init(struct nl_disk *d, const struct nl_disk_config *cfg, struct nl
     d->io_queue = d->key_queue = d->un.queue = -1;
     d->pk.in = d->pk.out = -1;
     s->disk = d;
+    if (!d->cfg.list) d->cfg.list = list;
+    snprintf(d->path, sizeof d->path, "%s/tmp", cfg->root);
+    d->cfg.list(d->path, seen_tmp, d);                   // half-made store files from before the power went
 }
 
 // ---- files
@@ -78,28 +110,38 @@ static int hex3(const char *s)
     return v;
 }
 
-// The smallest and the largest file number under d->path
-static void scan(struct nl_disk *d, size_t n, const char *end, uint64_t above, int depth, uint64_t *min, uint64_t *max)
+// Looks at all files under d->path: the smallest and the largest number, and their size together
+struct scan { struct nl_disk *d; const char *end; int depth; uint64_t above, min, max, bytes; };
+
+static void seen(void *arg, const char *name, uint64_t size)
 {
-    DIR *dir = opendir(d->path);
-    if (!dir) return;
-    for (struct dirent *e; (e = readdir(dir));) {
-        size_t len = strlen(e->d_name);
-        if (len < 3) continue;
-        int v = len == 3 || strcasecmp(e->d_name + 3, end) == 0 ? hex3(e->d_name) : -1;
-        if (v < 0) continue;
-        uint64_t id = above << 12 | (unsigned)v;
-        if (len > 3) {
-            if (id < *min) *min = id;
-            if (id > *max) *max = id;
-        } else if (depth < 5 && n + 5 < sizeof d->path) {
-            memcpy(d->path + n, "/", 1);
-            memcpy(d->path + n + 1, e->d_name, 4);
-            scan(d, n + 4, end, id, depth + 1, min, max);
-            d->path[n] = 0;
-        }
+    struct scan *a = arg;
+    struct nl_disk *d = a->d;
+    size_t len = strlen(name), n = strlen(d->path);
+    int v = len == 3 || (len > 3 && strcasecmp(name + 3, a->end) == 0) ? hex3(name) : -1;
+    if (v < 0) return;
+    uint64_t id = a->above << 12 | (unsigned)v;
+    if (len > 3) {
+        if (id < a->min) a->min = id;
+        if (id > a->max) a->max = id;
+        a->bytes += size;
+    } else if (a->depth < 5 && n + 5 < sizeof d->path) {
+        uint64_t above = a->above;
+        d->path[n] = '/';
+        memcpy(d->path + n + 1, name, 4);
+        a->above = id;
+        a->depth++;
+        d->cfg.list(d->path, seen, a);
+        a->depth--;
+        a->above = above;
+        d->path[n] = 0;
     }
-    closedir(dir);
+}
+
+static uint64_t size_of(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 ? (uint64_t)st.st_size : 0;
 }
 
 bool nl_read_at(int fd, uint32_t off, uint8_t *out, uint32_t len, uint32_t *got)
@@ -205,23 +247,28 @@ static bool count(struct nl_disk *d, int fd, uint32_t off, uint64_t *records)
 
 // ---- start of a queue
 
-uint64_t nl_disk_open(struct nl_store *s, int queue, uint32_t file_size, uint32_t files, bool archive)
+uint64_t nl_disk_open(struct nl_store *s, int queue, uint32_t file_size, uint64_t limit, bool archive)
 {
     struct nl_disk *d = s->disk;
     struct nl_disk_queue *q = &d->q[queue];
-    *q = (struct nl_disk_queue){.fd = -1, .file_size = file_size, .files = files < 2 ? 2 : files, .new_file = 1,
+    *q = (struct nl_disk_queue){.fd = -1, .file_size = file_size, .new_file = 1,
+                                  .limit = limit < 3ull * file_size ? 3ull * file_size : limit,
                                   .archive = archive && d->cfg.vault};
-    if (files == 0) return 0;
+    if (limit == 0) return 0;
     struct stat st;
-    size_t n = folder(s, queue, true);
-    uint64_t min = UINT64_MAX, max = 0, next = 0;
-    if (d->cfg.vault) scan(d, n, ".store", 0, 0, &min, &max);
+    struct scan a = {.d = d, .end = ".store", .min = UINT64_MAX};
+    folder(s, queue, true);
+    if (d->cfg.vault) d->cfg.list(d->path, seen, &a);
     else if (stat(d->path, &st) == 0) { d->errors++; return 0; }     // the ids in there are not known, and a wrong id would damage the queue
-    uint64_t log = UINT64_MAX;
-    n = folder(s, queue, false);
-    scan(d, n, ".wal", 0, 0, &log, &max);
+    uint64_t min = a.min, next = 0;
+    a.min = UINT64_MAX;
+    a.end = ".wal";
+    folder(s, queue, false);
+    d->cfg.list(d->path, seen, &a);
+    uint64_t log = a.min, max = a.max;
     if (log < min) min = log;
     q->on = true;
+    q->bytes = a.bytes;
     if (min > max) return 0;
     q->has_files = true;
     q->first_file = min;
@@ -273,14 +320,19 @@ void nl_forget_cursors(struct nl_disk *d, int queue, uint64_t file)
 
 void nl_remove(struct nl_store *s, int queue, uint64_t file, bool store)
 {
+    struct nl_disk_queue *q = &s->disk->q[queue];
     char *p = (char *)nl_path(s, queue, file, store);
-    if (unlink(p) == 0 && (file & 0xfff) == 0xfff && file > 0xfff) { *strrchr(p, '/') = 0; rmdir(p); }
+    uint64_t size = size_of(p);
+    if (unlink(p) != 0) return;
+    q->bytes -= size < q->bytes ? size : q->bytes;
+    if ((file & 0xfff) == 0xfff && file > 0xfff) { *strrchr(p, '/') = 0; rmdir(p); }
 }
 
 static void drop_oldest(struct nl_store *s, int queue)
 {
     struct nl_disk *d = s->disk;
     struct nl_disk_queue *q = &d->q[queue];
+    d->dropped++;
     if (d->pk.queue == queue && d->pk.file == q->first_file) nl_pack_stop(s, false);
     nl_forget_cursors(d, queue, q->first_file);
     nl_remove(s, queue, q->first_file, false);
@@ -291,6 +343,40 @@ static void drop_oldest(struct nl_store *s, int queue)
     }
     q->first_file = q->last_file;
     q->first_id = q->next;
+}
+
+// No room on the card: the queue that takes the most of it gives its oldest file. Never the last one, it holds the ids.
+static bool clear_some(struct nl_store *s)
+{
+    struct nl_disk *d = s->disk;
+    int most = -1;
+    for (int i = 0; i < s->queue_count; i++) {
+        const struct nl_disk_queue *q = &d->q[i];
+        if (q->has_files && q->first_file < q->last_file && (most < 0 || q->bytes > d->q[most].bytes)) most = i;
+    }
+    if (most < 0) return false;
+    drop_oldest(s, most);
+    d->cleared++;
+    return true;
+}
+
+static bool too_full(struct nl_disk *d)
+{
+    uint64_t now = d->cfg.mono_ms();
+    if (!d->cfg.space || (now - d->space_at < 1000 && d->written - d->space_written < d->cfg.keep_free / 8)) return false;
+    if (d->cfg.space() < d->cfg.keep_free) return true;  // looks again at once after a file went
+    d->space_at = now;
+    d->space_written = d->written;
+    return false;
+}
+
+// All of it, or false with errno. A full card takes a part and says nothing.
+static bool write_all(int fd, const void *p, uint32_t n)
+{
+    errno = 0;
+    ssize_t w = write(fd, p, n);
+    if (w >= 0 && w != (ssize_t)n && errno == 0) errno = ENOSPC;
+    return w == (ssize_t)n;
 }
 
 static void note(struct nl_disk *d, uint64_t since, uint32_t *longest)
@@ -313,10 +399,13 @@ static bool begin_file(struct nl_store *s, int queue)
     normfs_uintn_le32_write(b + r.written, normfs_crc32c(0, b, r.written));
     uint32_t len = (uint32_t)r.written + 4;
     char *p = (char *)nl_path(s, queue, q->new_file, false);
+    uint64_t old = size_of(p);                           // an empty one is written again
     q->fd = open(p, O_RDWR | O_CREAT | O_TRUNC, 0666);
     if (q->fd < 0 && nl_make_dirs(p, strlen(d->cfg.root))) q->fd = open(p, O_RDWR | O_CREAT | O_TRUNC, 0666);
     if (q->fd < 0) return false;
-    if (write(q->fd, b, len) != (ssize_t)len) { close_file(q); return false; }       // the same number is tried again
+    q->bytes -= old < q->bytes ? old : q->bytes;
+    if (!write_all(q->fd, b, len)) { int why = errno; close_file(q); errno = why; return false; }        // the same number is tried again
+    q->bytes += len;
     if (!q->has_files) { q->first_file = q->new_file; q->first_id = q->next; }
     q->has_files = q->writing = q->dirty = true;
     q->last_file = q->new_file++;
@@ -335,17 +424,25 @@ static void failed(struct nl_store *s, int queue)
     close_file(q);
     q->writing = false;                                  // whatever is at the end of that file, the next one begins cleanly
     q->part = 0;
-    if (why == ENOSPC && q->has_files && q->first_file < q->last_file) { drop_oldest(s, queue); return; }
-    if (++q->bad >= 5) q->on = false;                    // the card is gone: go on in memory
+    if (why == ENOSPC && clear_some(s)) return;
+    if (++q->bad < 5) return;
+    q->on = false;                                       // the card is gone: go on in memory for a while
+    q->retry_at = d->cfg.mono_ms() + RETRY_MS;
 }
 
 // One piece of one queue. False: nothing waits.
-static bool write_some(struct nl_store *s, int queue)
+static bool write_some(struct nl_store *s, int queue, bool now_)
 {
     struct nl_disk *d = s->disk;
     struct nl_disk_queue *q = &d->q[queue];
     struct nl_queue *m = &s->queues[queue];
-    if (!q->on || !m->ready) return false;
+    if (!m->ready) return false;
+    if (!q->on) {
+        if (q->retry_at == 0 || d->cfg.mono_ms() < q->retry_at) return false;
+        q->on = true;
+        q->bad = 4;                                      // the next error turns it off again
+        q->retry_at = 0;
+    }
     slock(s);
     uint64_t first = q->next;
     bool waits = m->ring.next_entry_id > q->next, there = waits && normfs_wal_ring_seek(&m->ring, q->next).found;
@@ -359,8 +456,20 @@ static bool write_some(struct nl_store *s, int queue)
         q->next = first;
         q->part = 0;
     }
+    bool few = false;                                    // little, and its page can still take more
+    if (there) {
+        struct normfs_wal_ring_seek_result k = normfs_wal_ring_seek(&m->ring, q->next);
+        struct normfs_wal_page *p = &m->ring.pages[k.page_index];
+        few = p->first_entry_id + p->count == m->ring.next_entry_id && (uint32_t)p->used_bytes - normfs_wal_page_offset(p, k.index) - q->part < d->cfg.io_cap / 2;
+    }
     sunlock(s);
     if (!waits) return false;
+    if (few && d->cfg.gather_ms && !now_) {
+        uint64_t t = d->cfg.mono_ms();
+        if (q->gather_at == 0) q->gather_at = t;
+        if (t - q->gather_at < d->cfg.gather_ms) return false;
+    }
+    q->gather_at = 0;
     if (!there) q->writing = false;                      // ids jump: that needs a new file
     if (!q->writing || (q->part == 0 && q->len >= q->file_size)) {
         uint64_t since = d->cfg.mono_ms();
@@ -393,7 +502,7 @@ static bool write_some(struct nl_store *s, int queue)
     sunlock(s);
     if (n == 0) return true;                             // it went away just now: the next call sees that
     uint64_t t = d->cfg.mono_ms();
-    if (lseek(q->fd, (off_t)q->len, SEEK_SET) < 0 || write(q->fd, d->cfg.io + shift, n) != (ssize_t)n) { failed(s, queue); return true; }
+    if (lseek(q->fd, (off_t)q->len, SEEK_SET) < 0 || !write_all(q->fd, d->cfg.io + shift, n)) { failed(s, queue); return true; }
     uint64_t now = d->cfg.mono_ms();
     if (now - t > d->slowest_ms) d->slowest_ms = (uint32_t)(now - t);
     if (!q->dirty) q->sync_at = now;
@@ -401,7 +510,9 @@ static bool write_some(struct nl_store *s, int queue)
     q->used_at = now;
     q->bad = 0;
     q->len += n;
+    q->bytes += n;
     d->written += n;
+    if (n == room) d->behind = true;
     slock(s);
     q->next = next;
     q->part = part;
@@ -413,17 +524,18 @@ bool nl_disk_step(struct nl_store *s)
 {
     struct nl_disk *d = s->disk;
     bool did = false;
+    if (d) d->behind = false;
     for (int i = 0; d && i < s->queue_count; i++) {
         struct nl_disk_queue *q = &d->q[i];
         lock(d);
-        did |= write_some(s, i);
+        did |= write_some(s, i, false);
         uint64_t now = d->cfg.mono_ms();
         if (q->dirty && q->fd >= 0 && now - q->sync_at >= d->cfg.sync_ms) {
             if (fsync(q->fd) != 0) failed(s, i);
             q->dirty = false;
         }
         if (!q->dirty && q->fd >= 0 && now - q->used_at > IDLE_MS) close_file(q);
-        bool over = q->has_files && q->last_file - q->first_file >= q->files;
+        bool over = q->has_files && q->first_file < q->last_file && q->bytes > q->limit;
         unlock(d);
         if (!over) continue;
         lock(d);                                         // on its own: in a full folder of a FAT card this takes a third of a second
@@ -433,6 +545,14 @@ bool nl_disk_step(struct nl_store *s)
         unlock(d);
         did = true;
     }
+    if (!d) return false;
+    lock(d);
+    if (too_full(d)) {
+        uint64_t since = d->cfg.mono_ms();
+        did |= clear_some(s);
+        note(d, since, &d->file_ms);
+    }
+    unlock(d);
     return did;
 }
 
@@ -441,7 +561,7 @@ void nl_disk_sync(struct nl_store *s)
     struct nl_disk *d = s->disk;
     for (int i = 0; d && i < s->queue_count; i++) {
         lock(d);
-        while (write_some(s, i)) {}
+        while (write_some(s, i, true)) {}
         if (d->q[i].dirty && d->q[i].fd >= 0) fsync(d->q[i].fd);
         d->q[i].dirty = false;
         unlock(d);
@@ -456,7 +576,7 @@ void nl_disk_make_room(struct nl_store *s, int queue, uint64_t up_to)
 {
     struct nl_disk *d = s->disk;
     lock(d);
-    while (d->q[queue].on && d->q[queue].next <= up_to && write_some(s, queue)) {}
+    while (d->q[queue].on && d->q[queue].next <= up_to && write_some(s, queue, true)) {}
     unlock(d);
 }
 

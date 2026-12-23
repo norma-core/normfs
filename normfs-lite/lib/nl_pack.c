@@ -412,8 +412,8 @@ static bool publish(struct nl_store *s)
     k->out = -1;
     if (bad) return false;
     tmp_path(d, tmp, sizeof tmp);
+    nl_remove(s, k->queue, k->file, true);               // one from before the power went; FAT does not replace it by itself
     char *to = (char *)nl_path(s, k->queue, k->file, true);
-    unlink(to);                                          // one from before the power went; FAT does not replace it by itself
     if (rename(tmp, to) != 0 && !(nl_make_dirs(to, strlen(d->cfg.root)) && rename(tmp, to) == 0)) return false;
     // Only now the WAL file may go. When the power fails in between, both are there and it is packed again.
     // Readers go on where they are: the unpacked bytes are the same ones.
@@ -426,6 +426,7 @@ static bool publish(struct nl_store *s)
         c->data_at = AUTH + k->head_len + NONCE;
         c->data_len = k->data_len;
     }
+    q->bytes += AUTH + k->head_len + NONCE + k->data_len + TAG;
     nl_remove(s, k->queue, k->file, false);
     q->pack_next = k->file + 1;
     d->packed_from += k->in_size;

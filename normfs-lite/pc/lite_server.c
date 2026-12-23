@@ -1,4 +1,6 @@
 // The lite NormFS on a PC, for tests: lite_server <tcp port> <web port> <instance id, 64 hex> [web root] [page size] [pages] [data folder] [file size] [files]
+// The limit of a queue is file size times files. Environment: ROOM=<bytes> and KEEP=<bytes>: a card of this size, and how much of it stays free.
+#include <ftw.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +27,16 @@ static uint64_t wall(void) { return stamp(CLOCK_REALTIME); }
 static uint64_t mono(void) { return stamp(CLOCK_BOOTTIME); }
 
 static uint64_t mono_ms(void) { return mono() / 1000000; }
+static uint64_t used;
+static int add(const char *p, const struct stat *st, int kind, struct FTW *f) { (void)p; (void)f; if (kind == FTW_F) used += (uint64_t)st->st_size; return 0; }
+static const char *folder;
+static uint64_t space(void)
+{
+    used = 0;
+    nftw(folder, add, 8, 0);
+    uint64_t room = strtoull(getenv("ROOM"), NULL, 10);
+    return used < room ? room - used : 0;
+}
 static volatile sig_atomic_t stop;
 static void on_stop(int s) { (void)s; stop = 1; }
 
@@ -54,14 +66,15 @@ int main(int argc, char **argv)
         if (f) fclose(f);
     }
     struct nl_rule rules[] = {{"", argc > 5 ? (uint32_t)atoi(argv[5]) : 262144, argc > 6 ? (uint32_t)atoi(argv[6]) : 4,
-                               argc > 8 ? (uint32_t)atoi(argv[8]) : 1 << 20, argc > 7 ? argc > 9 ? (uint32_t)atoi(argv[9]) : 1000000 : 0, true}};
+                               argc > 8 ? (uint32_t)atoi(argv[8]) : 1 << 20, argc > 7 ? (argc > 9 ? (uint64_t)atoi(argv[9]) : 1000000) * (argc > 8 ? (uint64_t)atoi(argv[8]) : 1 << 20) : 0, true}};
     size_t len = (size_t)rules[0].page_size * rules[0].pages * NL_QUEUES;
     static struct nl_store s;
     static uint8_t *arena;                               // static: not a leak when a signal ends it early
     arena = malloc(len);
     nl_store_init(&s, arena, len, rules, 1, id);
     static struct nl_disk disk;
-    if (argc > 7) nl_disk_init(&disk, &(struct nl_disk_config){.root = argv[7], .io = aligned_alloc(512, 16384), .io_cap = 16384, .step_ms = 1, .sync_ms = 200, .mono_ms = mono_ms, .try_lock = sometimes, .vault = vault.work ? &vault : NULL}, &s);
+    if (argc > 7) folder = argv[7];
+    if (argc > 7) nl_disk_init(&disk, &(struct nl_disk_config){.root = argv[7], .io = aligned_alloc(512, 16384), .io_cap = 16384, .step_ms = 1, .sync_ms = 200, .gather_ms = getenv("GATHER") ? (uint32_t)atoi(getenv("GATHER")) : 0, .mono_ms = mono_ms, .try_lock = sometimes, .space = getenv("ROOM") ? space : NULL, .keep_free = getenv("KEEP") ? strtoull(getenv("KEEP"), NULL, 10) : 0, .vault = vault.work ? &vault : NULL}, &s);
     static const struct nl_clock clock = {wall, mono};
     struct nl_net_config cfg = {.tcp_port = (uint16_t)atoi(argv[1]), .web_port = (uint16_t)atoi(argv[2]), .rx_cap = 1 << 20,
                                 .tx_cap = rules[0].page_size + 64, .web_root = argc > 4 && argv[4][0] ? argv[4] : NULL, .clock = &clock};
@@ -78,8 +91,8 @@ int main(int argc, char **argv)
         if (!getenv("NO_PACK")) more |= nl_disk_pack(&s) != 0;
     }
     nl_disk_sync(&s);
-    if (argc > 7) fprintf(stderr, "disk: %llu bytes, %llu lost, %u errors, %u packed, %llu -> %llu, %u given up\n", (unsigned long long)disk.written, (unsigned long long)disk.lost, disk.errors, disk.packed,
-                          (unsigned long long)disk.packed_from, (unsigned long long)disk.packed_to, disk.given_up);
+    if (argc > 7) fprintf(stderr, "disk: %llu bytes, %llu lost, %u errors, %u packed, %llu -> %llu, %u given up, %u dropped, %u of them for space\n", (unsigned long long)disk.written, (unsigned long long)disk.lost, disk.errors, disk.packed,
+                          (unsigned long long)disk.packed_from, (unsigned long long)disk.packed_to, disk.given_up, disk.dropped, disk.cleared);
     free(mem);
     return 0;
 }

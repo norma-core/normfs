@@ -59,9 +59,9 @@ try:
         s.stop(); r.stop(); shutil.rmtree(x); shutil.rmtree(y)
 
     # 5. Old files go away; reading starts with the oldest there is
-    d = new("f"); s = Server(d, size=50000, files=5); all = {}; fill(s, "/o", all, 150); f = wal(d, "o"); ok(len(f) <= 5, f"{len(f)} files"); got, _ = s.read("/o")
+    d = new("f"); s = Server(d, size=50000, files=5); all = {}; fill(s, "/o", all, 150); f = sum(map(os.path.getsize, wal(d, "o"))); ok(100000 < f <= 250000, f"{f} bytes"); got, _ = s.read("/o")
     low = min(got); ok(low > 0, "the beginning is gone"); same({i: all[i] for i in all if i >= low}, got, "what is left")
-    s.stop(); s = Server(d, size=50000, files=5); got, _ = s.read("/o"); same({i: all[i] for i in all if i >= low}, got, "what is left after a start"); fill(s, "/o", all, 5); s.stop()
+    s.stop(); s = Server(d, size=50000, files=5); got, _ = s.read("/o"); ok(low <= min(got) < low + 30, "the end of the writing may have pushed out one more file"); low = min(got); same({i: all[i] for i in all if i >= low}, got, "what is left after a start"); fill(s, "/o", all, 5); s.stop()
     r = Server(d, True); got, _ = r.read("/o"); low = min(got); same({i: all[i] for i in all if i >= low}, got, "the real one reads what is left"); r.stop()
 
     # 6. More than 4095 files: the folders get a level more
@@ -69,7 +69,7 @@ try:
     for i in range(4090):                                    # the first ones are made here, by hand
         h = struct.pack("<Q", 1) + b"\x08\x04" + pb.vi(i); e = b"%d" % i; e = pb.vi(len(e)) + e; f = d + "/n/wal/%03x.wal" % (i + 1); os.makedirs(d + "/n/wal", exist_ok=True)
         open(f, "wb").write(h + struct.pack("<I", crc(h)) + e + struct.pack("<I", crc(e)))
-    s = Server(d, size=16)
+    s = Server(d, size=16, env={"GATHER": "0"})          # a file for every record
     for i in range(4090, n): ok(s.write("/n", [b"%d" % i]) == [i], f"file {i + 1}")
     ok(os.path.exists(d + "/n/wal/001/000.wal"), "the folder 001 begins with 000"); got, _ = s.read("/n", 4000, 100); same({i: b"%d" % i for i in range(4000, 4100)}, got, "many files"); s.stop(); nf = len(wal(d, "n")); ok(nf == n, f"{nf} files")
     s = Server(d, size=16); ok(s.write("/n", [b"z"]) == [n], "goes on after many files"); ok(len(s.read("/n", 0)[0]) == n + 1, "all of many"); s.stop()

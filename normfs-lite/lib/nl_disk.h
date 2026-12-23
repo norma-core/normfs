@@ -27,10 +27,15 @@ struct nl_disk_config {
     uint32_t io_cap;                     // a multiple of 512, at least 1024
     uint32_t step_ms;                    // a search gives way to the others after this long; 0: after every read
     uint32_t sync_ms;                    // how much may be lost when the power goes
+    uint32_t gather_ms;                  // small records wait up to this long for more, 0: no. Adds to sync_ms. A card takes 5 ms for a write of any size
     uint64_t (*mono_ms)(void);
     void (*lock)(void *), (*unlock)(void *);     // the disk's own lock. Order: disk first, then the store's
     bool (*try_lock)(void *);            // may be NULL. With it a search does not wait while the disk is written: it comes back later
     void *lock_arg;
+    // Lists a folder with the files' sizes. NULL: opendir and stat, which is slow for big folders on FAT.
+    void (*list)(const char *path, void (*seen)(void *arg, const char *name, uint64_t size), void *arg);
+    uint64_t (*space)(void);             // free bytes on the card, or NULL. When fewer than keep_free are left, the largest queue
+    uint64_t keep_free;                  // loses its oldest file, whatever its limit says
     struct nl_vault *vault;              // may be NULL: no store files; a queue that has some then stays in memory
 };
 
@@ -45,10 +50,13 @@ struct nl_disk_queue {
     uint64_t next;                       // the first record that is not on disk yet
     uint32_t part;                       // bytes of record `next` that are
     uint32_t len;                        // of the growing file
-    uint32_t file_size, files;           // limits
+    uint32_t file_size;
+    uint64_t limit, bytes;               // of all files of the queue, log and store: the most, and now
     bool dirty;
     uint64_t sync_at, used_at;
     int bad;                             // errors in a row
+    uint64_t retry_at;                   // after too many errors: off until then
+    uint64_t gather_at;                  // when the first record of the next write was seen
     bool archive;
     uint64_t pack_next;                  // log files before this one are packed, or stay as they are
 };
@@ -116,7 +124,10 @@ struct nl_disk {
     uint64_t read_at;                    // the last search
     uint32_t given_up;                   // times the packer left a file unfinished for a reader
     bool packer_has_work;                // the packer uses the vault's memory now
+    bool behind;                         // the last step filled its buffer: more is waiting. Else a caller may let small records gather
     uint32_t packed;                     // store files made
+    uint64_t space_at, space_written;    // when the free space was looked at
+    uint32_t dropped, cleared;           // oldest files deleted; of them for free space
     uint64_t packed_from, packed_to;     // bytes before and after
     uint64_t written, lost;              // bytes written; records that never reached the disk
     uint32_t errors, slowest_ms;
@@ -134,7 +145,7 @@ void nl_disk_sync(struct nl_store *s);           // everything is on disk when i
 uint32_t nl_disk_pack(struct nl_store *s);
 
 // Used by nl_store: begins a queue, returns the id its next record gets.
-uint64_t nl_disk_open(struct nl_store *s, int queue, uint32_t file_size, uint32_t files, bool archive);
+uint64_t nl_disk_open(struct nl_store *s, int queue, uint32_t file_size, uint64_t limit, bool archive);
 void nl_disk_make_room(struct nl_store *s, int queue, uint64_t up_to);    // writes until record up_to is on disk
 
 // Reading goes in small steps, so that one reader does not hold up the others.

@@ -7,7 +7,7 @@ rnd = random.Random(seed); T = tempfile.mkdtemp(prefix="normfs-disk-"); checks =
 port = 10000 + seed % 22 * 1000             # every seed has its own ports: they run at the same time
 
 class Server:
-    def __init__(s, d, real=False, page=65536, pages=2, size=100000, files=1000000, args=(), env={}):
+    def __init__(s, d, real=False, page=65536, pages=2, size=100000, files=1000000000, args=(), env={}):
         global port
         while True:                          # a free one: other programs have ports too
             port += 1
