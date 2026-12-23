@@ -61,6 +61,7 @@ void nl_disk_init(struct nl_disk *d, const struct nl_disk_config *cfg, struct nl
     for (int i = 0; i < NL_CURSORS; i++) d->cur[i] = (struct nl_cursor){.queue = -1, .fd = -1};
     d->io_queue = d->key_queue = d->un.queue = -1;
     d->pk.in = d->pk.out = -1;
+    d->up.queue = d->up.fd = -1;
     s->disk = d;
     if (!d->cfg.list) d->cfg.list = list;
     snprintf(d->path, sizeof d->path, "%s/tmp", cfg->root);
@@ -269,11 +270,12 @@ uint64_t nl_disk_open(struct nl_store *s, int queue, uint32_t file_size, uint64_
     if (log < min) min = log;
     q->on = true;
     q->bytes = a.bytes;
+    q->born = 1;
     if (min > max) return 0;
     q->has_files = true;
     q->first_file = min;
     q->last_file = max;
-    q->new_file = max + 1;
+    q->new_file = q->born = max + 1;
     q->pack_next = log < q->new_file ? log : q->new_file;
     bool any = false, headOnly = false;
     uint64_t start = 0;
@@ -328,6 +330,12 @@ void nl_remove(struct nl_store *s, int queue, uint64_t file, bool store)
     if ((file & 0xfff) == 0xfff && file > 0xfff) { *strrchr(p, '/') = 0; rmdir(p); }
 }
 
+static void up_close(struct nl_disk *d)
+{
+    if (d->up.fd >= 0) close(d->up.fd);
+    d->up.fd = d->up.queue = -1;
+}
+
 static void drop_oldest(struct nl_store *s, int queue)
 {
     struct nl_disk *d = s->disk;
@@ -335,6 +343,7 @@ static void drop_oldest(struct nl_store *s, int queue)
     d->dropped++;
     if (d->pk.queue == queue && d->pk.file == q->first_file) nl_pack_stop(s, false);
     nl_forget_cursors(d, queue, q->first_file);
+    if (d->up.queue == queue && d->up.file == q->first_file) up_close(d);        // FAT must not delete an open file
     nl_remove(s, queue, q->first_file, false);
     if (d->cfg.vault) nl_remove(s, queue, q->first_file, true);
     while (++q->first_file <= q->last_file) {
@@ -535,7 +544,7 @@ bool nl_disk_step(struct nl_store *s)
             q->dirty = false;
         }
         if (!q->dirty && q->fd >= 0 && now - q->used_at > IDLE_MS) close_file(q);
-        bool over = q->has_files && q->first_file < q->last_file && q->bytes > q->limit;
+        bool over = q->has_files && q->first_file < q->last_file && q->bytes > q->limit && !(d->uploads && q->archive && q->first_file >= q->sent);
         unlock(d);
         if (!over) continue;
         lock(d);                                         // on its own: in a full folder of a FAT card this takes a third of a second
@@ -855,4 +864,105 @@ enum nl_copy nl_disk_copy(struct nl_store *s, int queue, uint64_t id, uint8_t *o
     }
     unlock(d);
     return r;
+}
+
+// ---- copying to a bucket
+
+void nl_disk_uploads(struct nl_store *s, bool on)
+{
+    struct nl_disk *d = s->disk;
+    if (!d) return;
+    lock(d);
+    up_close(d);
+    d->uploads = on;
+    for (int i = 0; i < NL_QUEUES; i++) d->q[i].sent = d->q[i].left_out = 0;
+    unlock(d);
+}
+
+uint64_t nl_disk_upload_at(struct nl_store *s, int queue)
+{
+    lock(s->disk);
+    const struct nl_disk_queue *q = &s->disk->q[queue];
+    uint64_t n = !q->on && q->sent == 0 ? 1 : q->left_out ? q->left_out : q->sent;
+    unlock(s->disk);
+    return n;
+}
+
+void nl_disk_upload_from(struct nl_store *s, int queue, uint64_t file)
+{
+    lock(s->disk);
+    if (s->disk->q[queue].on) s->disk->q[queue].sent = file;
+    unlock(s->disk);
+}
+
+static uint64_t up_begin(const struct nl_disk_queue *q) { return q->sent > q->first_file ? q->sent : q->first_file; }
+
+uint64_t nl_disk_upload_left(struct nl_store *s)
+{
+    uint64_t n = 0;
+    if (!s->disk) return 0;
+    lock(s->disk);
+    for (int i = 0; i < s->queue_count; i++) {
+        const struct nl_disk_queue *q = &s->disk->q[i];
+        if (q->has_files && q->archive && q->pack_next > up_begin(q)) n += q->pack_next - up_begin(q);
+    }
+    unlock(s->disk);
+    return n;
+}
+
+bool nl_disk_upload_next(struct nl_store *s, struct nl_upload *out, char *key, size_t cap, const char *prefix)
+{
+    struct nl_disk *d = s->disk;
+    bool found = false;
+    lock(d);
+    up_close(d);
+    for (int k = 0; k < s->queue_count && !found; k++) {
+        int i = (d->up.turn + k) % s->queue_count;
+        struct nl_disk_queue *q = &d->q[i];
+        if (!q->on || !q->has_files || !q->archive || q->sent == 0) continue;
+        q->sent = up_begin(q);
+        if (q->left_out && q->left_out < q->first_file) q->left_out = 0;
+        for (int tries = 0; tries < 8 && q->sent < q->pack_next; tries++, q->sent++) {
+            struct stat st;
+            errno = 0;
+            int fd = open(nl_path(s, i, q->sent, true), O_RDONLY);
+            if (fd < 0 && errno != ENOENT) break;        // the card has a problem: later
+            if (fd < 0) { if (!q->left_out && stat(nl_path(s, i, q->sent, false), &st) == 0) q->left_out = q->sent; continue; }
+            if (fstat(fd, &st) != 0) { close(fd); break; }
+            d->up = (struct nl_upload){.queue = i, .fd = fd, .turn = i + 1, .file = q->sent, .size = (uint32_t)st.st_size, .old = q->sent < q->born};
+            const char *full = nl_path(s, i, q->sent, true), *rel = strstr(full, "/store/");
+            for (const char *r = rel; r && (r = strstr(r + 1, "/store/")) != NULL;) rel = r;         // the last one: a queue may have such a name
+            snprintf(key, cap, "%s%s%s", prefix, s->queues[i].name + 1, rel + 6);
+            *out = d->up;
+            found = true;
+            break;
+        }
+    }
+    unlock(d);
+    return found;
+}
+
+bool nl_disk_upload_read(struct nl_store *s, uint32_t off, uint8_t *to, uint32_t n)
+{
+    struct nl_disk *d = s->disk;
+    bool ok = true;
+    for (uint32_t got; ok && n > 0; off += got, to += got, n -= got) {
+        uint32_t k = n < d->cfg.io_cap ? n : d->cfg.io_cap;
+        lock(d);
+        d->io_queue = -1;                                // the card reads fast only into this buffer
+        ok = d->up.fd >= 0 && nl_read_at(d->up.fd, off, d->cfg.io, k, &got) && got == k;
+        if (ok) memcpy(to, d->cfg.io, k);
+        unlock(d);
+        if (!ok) break;
+    }
+    return ok;
+}
+
+void nl_disk_upload_done(struct nl_store *s, bool sent)
+{
+    struct nl_disk *d = s->disk;
+    lock(d);
+    if (sent && d->up.queue >= 0 && d->q[d->up.queue].sent == d->up.file) d->q[d->up.queue].sent++;
+    up_close(d);
+    unlock(d);
 }

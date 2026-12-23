@@ -4,7 +4,7 @@ A small NormFS server in plain C for the ESP32-S3 (32-bit, its own code allocate
 NormFS 0.7.10 protocol and writes NormFS's own log and store files, so existing clients work with it unchanged and the real NormFS can
 open its folder. The same code runs on Linux for the tests.
 
-**State:** queues, protocol, WAL files, store files (zstd, AES-256-GCM, ML-DSA-65 signatures), clean-up and recovery are done. Not yet: S3. The mesh is a component of its own: [mesh-lite](../mesh-lite).
+**State:** queues, protocol, WAL files, store files (zstd, AES-256-GCM, ML-DSA-65 signatures), clean-up and recovery are done. `nl_s3` copies store files to an S3 bucket; it does not read them back. The mesh is a component of its own: [mesh-lite](../mesh-lite).
 
 | Folder | What |
 |---|---|

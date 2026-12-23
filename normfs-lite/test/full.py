@@ -19,7 +19,9 @@ try:
     # 2. A card without room: the largest queue gives, a small one keeps everything
     d = new("b"); big, small = {}, {}; s = Server(d, size=40000, env={"ROOM": "900000", "KEEP": "100000"})
     for _ in range(12): fill(s, "/big", big, 25); b = [rnd.randbytes(300) for _ in range(20)]; small.update(zip(s.write("/small", b), b))
-    time.sleep(0.5); s.send(b""); ok(total(d) <= 900000, f"{total(d)} bytes used"); ok(tail(big, s.read("/big")[0], "big") > 0, "big gave files")
+    end_ = time.time() + 5; t = 10 ** 9                  # it looks at the free space once a second, and a file more may be half made
+    while t > 870000 and time.time() < end_: time.sleep(0.1); s.send(b""); t = total(d)
+    ok(t <= 870000, f"{t} bytes used"); ok(tail(big, s.read("/big")[0], "big") > 0, "big gave files")
     same(small, s.read("/small")[0], "the small one is whole"); e = s.stop(); ok(" 0 lost, 0 errors" in e and ", 0 of them" not in e, e)
     r = Server(d, True); tail(big, r.read("/big")[0], "the real one: big"); same(small, r.read("/small")[0], "the real one: small"); r.stop()
 

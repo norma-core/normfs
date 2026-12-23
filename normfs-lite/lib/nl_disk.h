@@ -59,6 +59,9 @@ struct nl_disk_queue {
     uint64_t gather_at;                  // when the first record of the next write was seen
     bool archive;
     uint64_t pack_next;                  // log files before this one are packed, or stay as they are
+    uint64_t sent;                       // the next store file to copy to a bucket, 0: not known yet
+    uint64_t left_out;                   // the first file before `sent` that was no store file yet, 0: none
+    uint64_t born;                       // files from here on were made since the start: no bucket can have them
 };
 
 struct nl_cursor {
@@ -101,6 +104,8 @@ struct nl_packer {
     uint8_t mu[2][64], sig[2][NL_SIG];
 };
 
+struct nl_upload { int queue, fd, turn; uint64_t file; uint32_t size; bool old; };        // queue -1: none. old: it was there at the start
+
 struct nl_begin { uint64_t file, before; int queue; };       // file begins with record `before`
 #define NL_BEGINS 512
 
@@ -121,6 +126,8 @@ struct nl_disk {
     uint64_t key_file;
     struct nl_unpacker un;
     struct nl_packer pk;
+    struct nl_upload up;
+    bool uploads;                        // a queue over its limit keeps what is not sent yet, until the card is full
     uint64_t read_at;                    // the last search
     uint32_t given_up;                   // times the packer left a file unfinished for a reader
     bool packer_has_work;                // the packer uses the vault's memory now
@@ -150,6 +157,15 @@ void nl_disk_make_room(struct nl_store *s, int queue, uint64_t up_to);    // wri
 // How much of the queue's memory holds records that are not on disk yet, in percent. At 100 nl_append has to wait for the disk.
 // Does not wait for the disk itself. A writer that can make its records smaller looks here.
 int nl_disk_waiting(struct nl_store *s, int queue);
+
+// For the one task that copies store files to a bucket (nl_s3.c). One file at a time; it may be deleted while it is read, then read says false.
+void nl_disk_uploads(struct nl_store *s, bool on);       // forgets all positions
+uint64_t nl_disk_upload_at(struct nl_store *s, int queue);               // the position to remember, 0: not known yet
+void nl_disk_upload_from(struct nl_store *s, int queue, uint64_t file);
+uint64_t nl_disk_upload_left(struct nl_store *s);        // about how many files wait
+bool nl_disk_upload_next(struct nl_store *s, struct nl_upload *out, char *key, size_t cap, const char *prefix);
+bool nl_disk_upload_read(struct nl_store *s, uint32_t off, uint8_t *to, uint32_t n);
+void nl_disk_upload_done(struct nl_store *s, bool sent);
 
 // Reading goes in small steps, so that one reader does not hold up the others.
 enum nl_find { NL_FOUND, NL_BUSY_YET, NL_GONE };

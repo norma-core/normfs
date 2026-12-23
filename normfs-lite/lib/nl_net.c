@@ -31,6 +31,8 @@ struct peer {
     bool pieces, piece_text;
     uint64_t heard_ms, moved_ms;
     bool close_after;                    // close when tx is out
+    bool refused;                        // more input may come: closing at once would cut the answer off
+    uint64_t rest_ms;                    // so it is thrown away until then
     uint8_t ctl[128];                    // one waiting pong or close
     uint8_t ctl_len;
     FILE *file;
@@ -105,6 +107,13 @@ static void drop(struct peer *p)
     p->file = NULL;
     close(p->fd);
     p->kind = FREE;
+}
+
+// The answer is out
+static void finish(struct peer *p, uint64_t now)
+{
+    if (!p->refused || (p->rest_ms && now > p->rest_ms)) { drop(p); return; }
+    if (!p->rest_ms) { shutdown(p->fd, SHUT_WR); p->rest_ms = now + 500; }
 }
 
 static void welcome(struct nl_net *n, int listener, enum kind kind, uint64_t now)
@@ -197,6 +206,7 @@ static void answer_json(struct nl_net *n, struct peer *p, int status, const char
     memcpy(p->tx + p->tx_at, head, (size_t)h);
     p->tx_end = ROOM + strlen(json);
     p->close_after = true;
+    p->refused = status != 200;
     p->who = 0;
 }
 
@@ -235,9 +245,9 @@ static bool api_request(struct nl_net *n, struct peer *p, size_t head, size_t *u
     const char *type = header(req, "Content-Type", &type_n), *host = header(req, "Host", &host_n), *origin = header(req, "Origin", &origin_n);
     bool own = type && type_n == 16 && !memcmp(type, "application/json", 16) && host && origin && origin_n == host_n + 7 && !memcmp(origin, "http://", 7) && !memcmp(origin + 7, host, host_n);
     req[head - 1] = keep;
+    if (body > 0 && body <= 4096 && head + body <= n->cfg.rx_cap && p->rx_len < head + body) return false;       // also before a refusal: closing with unread input would cut the answer off
     if (!own) { answer_json(n, p, 403, "Station setup must come from this page."); return true; }
     if (!v || body == 0 || body > 4096 || head + body > n->cfg.rx_cap) { answer_json(n, p, 400, "Invalid setup request."); return true; }
-    if (p->rx_len < head + body) return false;
     *used = head + body;
     if (++n->asked == 0) n->asked = 1;
     if (n->cfg.api->post(n->asked, req + head, body)) p->who = n->asked;
@@ -468,11 +478,12 @@ static void push(struct nl_net *n, struct peer *p, uint64_t now)
         n->sent += (uint64_t)s;
         p->moved_ms = now;
     }
-    if (p->close_after && p->tx_at >= p->tx_end && !p->file) drop(p);
+    if (p->close_after && p->tx_at >= p->tx_end && !p->file) finish(p, now);
 }
 
 static void pull(struct nl_net *n, struct peer *p, uint64_t now)
 {
+    if (p->rest_ms) p->rx_len = 0;
     ssize_t r = recv(p->fd, p->rx + p->rx_len, n->cfg.rx_cap - p->rx_len, 0);
     if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) { drop(p); return; }
     if (r > 0) { p->rx_len += (size_t)r; n->received += (uint64_t)r; }
@@ -491,11 +502,11 @@ void nl_net_poll(struct nl_net *n, int wait_ms)
     for (int i = 0; i < NL_PEERS; i++) {
         struct peer *p = &n->peers[i];
         if (p->kind == FREE) continue;
-        if (p->rx_len < n->cfg.rx_cap && !p->close_after) FD_SET(p->fd, &in);
+        if (p->rest_ms || (p->rx_len < n->cfg.rx_cap && !p->close_after)) FD_SET(p->fd, &in);
         // A search on disk goes on in push() only: one slow step in a round, or the others wait too long for their next piece.
         bool searching = (p->kind == TCP || p->kind == WS) && p->conn.waiting && p->tx_at >= p->tx_end;
         if (!searching && wants_out(n, p)) FD_SET(p->fd, &out);
-        else { p->moved_ms = now; if (p->close_after) { drop(p); continue; } }
+        else { p->moved_ms = now; if (p->close_after) { finish(p, now); if (p->kind == FREE) continue; } }
         if (p->fd > top) top = p->fd;
     }
     for (int i = 0; i < NL_PEERS; i++) if ((n->peers[i].kind == TCP || n->peers[i].kind == WS) && n->peers[i].conn.waiting) wait_ms = n->store->disk && n->store->disk->refused ? 2 : 0;    // a search on disk goes on, or tries again soon

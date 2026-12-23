@@ -12,6 +12,6 @@ if [ ! -f "$L/libzstd-lite.a" ]; then
 fi
 [ -f "$L/mldsa.o" ] || gcc -O2 -include ../mesh-lite/lib/pq_config.h -I$D -c $D/mldsa_native.c -o "$L/mldsa.o"
 W="-Wall -Wextra -Werror=implicit-function-declaration"
-gcc -std=gnu17 -D_GNU_SOURCE -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined $W -DPATIENCE_MS=1500 -DRETRY_MS=300 -DNL_QUEUES=64 -DNL_PAGES=1024 -Ilib -I$N/include -I$N/gremlin -I$Z $MBI \
-  pc/lite_server.c lib/*.c $N/src/*.c "$L/mldsa.o" "$L/libzstd-lite.a" $MBL -o "$O"
+gcc -std=gnu17 -D_GNU_SOURCE -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined $W -DPATIENCE_MS=1500 -DRETRY_MS=300 -DSAVE_MS=300 -DNL_QUEUES=64 -DNL_PAGES=1024 -Ilib -I$N/include -I$N/gremlin -I$Z $MBI \
+  pc/lite_server.c lib/*.c $N/src/*.c "$L/mldsa.o" "$L/libzstd-lite.a" $MBL -pthread -o "$O"
 echo "built $O"
