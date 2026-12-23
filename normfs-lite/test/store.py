@@ -38,7 +38,7 @@ def pieces(s, q, all, n):
     for _ in range(n):
         a = rnd.randrange(len(all)); m = rnd.randrange(1, 30); st = rnd.choice((1, 2, 5)); got, _ = s.read(q, a, m, st)
         same({i: all[i] for i in range(a, a + m * st, st) if i in all}, got, f"piece {a} {m} {st}")
-only = sys.argv[2] if len(sys.argv) > 2 else "123456"
+only = sys.argv[2] if len(sys.argv) > 2 else "1234567"
 more = ""
 try:
     inst = setup(); S = {"env": {"SMALL": "1"}}
@@ -125,6 +125,24 @@ try:
         got, _ = s.read("/n", 4090 * 50, 1000); same({i: b"%d" % i for i in range(4090 * 50, 4110 * 50)}, got, "many files"); s.stop(); s = Server(d, size=16); ok(s.write("/n", [b"z"]) == [n * 50], "goes on"); s.stop()
         d = new("i"); all = {}; r = Server(d, True, args=("--persist", "store", "--mem-page-size", "1MiB")); put(r, "/p", all, 250); r.stop(); s = Server(d); got, src = s.read("/p"); all = {i: all[i] for i in range(len(got))}
         ok(len(got) > 100 and src == {2}, f"{len(got)} {src}"); same(all, got, "store mode"); pieces(s, "/p", all, 20); s.stop()
+    if "7" in only:                                      # one client reads a part of one packed queue and keeps asking for single records of three others, as the station viewer does
+        d = new("j"); s = Server(d, size=200000); qs = ["/a", "/b", "/c", "/e"]; w = [b"%06d " % i + rnd.randbytes(60) * 3 for i in range(4000)]
+        for q in qs:
+            for i in range(0, 4000, 100): s.write(q, w[i:i + 100])
+        for q in qs: packed(s, d, full(q), len(wal(d, full(q))) + len(stores(d, full(q))) - 1)
+        s.stop(); s = Server(d, size=200000); s.send(pb.read(1, "/a", offset=(500).to_bytes(8, "little"), limit=300, step=1)); t = time.time(); got = {}; asked = {}; n = 0; waits = []
+        def single(q):
+            global n
+            n += 1; asked[n + 10] = q, time.time(); s.send(pb.read(n + 10, q, offset=(700 + n).to_bytes(8, "little"), limit=1, step=1))
+        for q in qs[1:]: single(q)
+        while time.time() - t < 20:
+            f = dict(pb.fields(pb.fields(s.get())[0][1])); i = f[1]
+            if i == 1 and 10 in f: got[int.from_bytes(dict(pb.fields(f[10]))[1], "little")] = f.get(11, b"")
+            elif f.get(2, 0) >= 2:
+                if i == 1: break
+                q, a = asked.pop(i); waits.append(time.time() - a); single(q)
+        took = time.time() - t; more = f", 300 records beside {len(waits)} single reads in {took:.2f} s, longest single {max(waits, default=0):.2f} s"
+        ok(took < 4, f"too slow{more}: {len(got)}"); same({i: w[i] for i in range(500, 800)}, got, "the part"); s.stop()
     passed(more)
 finally:
     end()

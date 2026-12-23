@@ -22,6 +22,6 @@ for s in 1 2; do job full$s python3 test/full.py $((s + 18)); done
 # Small records gathered before they are written, as on the board
 job disk4-gather env GATHER=60 python3 test/disk.py 4; job full3-gather env GATHER=60 python3 test/full.py 21; job random9-gather env GATHER=60 python3 test/compare.py 9 2500 randomly
 job s3 python3 test/s3.py 22; job keys python3 test/test_crypto.py "$T/tc"
-for s in 1 2 3 4 5 6; do job store$s python3 test/store.py $((s + 9)) $s; done
+for s in 1 2 3 4 5 6 7; do job store$s python3 test/store.py $((s + 9)) $s; done
 for n in "${!P[@]}"; do wait ${P[$n]} && r=ok || { r=FAILED; F=1; }; echo "$r $n: $(head -c 1500 "$T/$n")"; done
 rm -r "$T"; exit $F

@@ -111,6 +111,7 @@ struct nl_begin { uint64_t file, before; int queue; };       // file begins with
 
 struct nl_disk {
     struct nl_disk_config cfg;
+    bool (*skip)(const char *queue);     // may be NULL. True: this queue is not copied to the bucket. The full name; must not wait
     struct nl_disk_queue q[NL_QUEUES];
     struct nl_cursor cur[NL_CURSORS];
     struct nl_begin begins[NL_BEGINS];   // remembered, so that a search on a full card opens few files

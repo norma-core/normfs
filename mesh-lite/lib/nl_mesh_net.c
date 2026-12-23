@@ -60,6 +60,12 @@ static bool on_open(void *ctx, int k, uint16_t port)
     fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);        // a local side that does not answer must not stop the mesh
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     if (connect(s, (struct sockaddr *)&a, sizeof a) != 0 && errno != EINPROGRESS) { close(s); return false; }
+    socklen_t al = sizeof a;
+    if (n->c.opened && getsockname(s, (struct sockaddr *)&a, &al) == 0) {
+        uint8_t id[48];
+        uint64_t stream = nl_mesh_stream(nl_mesh_net_mesh(n), k, id);
+        n->c.opened(ntohs(a.sin_port), port, id, stream);
+    }
     n->tcp[k] = s;
     n->full[k] = n->ended[k] = n->finish[k] = false;
     n->dial[k] = n->now ? n->now : 1;

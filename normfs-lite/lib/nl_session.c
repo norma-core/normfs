@@ -22,7 +22,7 @@ void nl_conn_init(struct nl_conn *c, struct nl_store *s, const struct nl_clock *
     memset(c, 0, sizeof *c);
     c->store = s;
     c->clock = clock;
-    c->seeking = -1;
+    c->seeking = c->holding = -1;
 }
 
 static struct nl_reply *reply(struct nl_conn *c, uint8_t kind, uint64_t id)
@@ -38,7 +38,7 @@ static void do_write(struct nl_conn *c, const uint8_t *msg, const struct normfs_
     if (q->write_packets == 0) return;                   // done, with no ids
     int queue = -1;
     if (q->write_packets <= NL_PACKETS) queue = nl_queue_open(c->store, (const char *)msg + q->write_queue_id.off, q->write_queue_id.len);
-    if (queue < 0) { r->error = normfs_WriteResponse_Result_WR_SERVER_ERROR; return; }
+    if (queue < 0 || queue + 1 == c->store->reserved) { r->error = normfs_WriteResponse_Result_WR_SERVER_ERROR; return; }
     for (size_t i = 0; i < q->write_packets; i++)        // the last to the first is not needed: rec does not overlap spans
         sc->in.rec[i] = (struct nl_record){msg + sc->in.spans[i].off, (uint32_t)sc->in.spans[i].len};
     if (nl_append(c->store, queue, sc->in.rec, q->write_packets, &r->a)) r->count = (uint32_t)q->write_packets;
@@ -161,6 +161,8 @@ static size_t put_state(uint64_t read_id, normfs_ReadResponse_Result result, uin
     return encode(&m, out, cap);
 }
 
+#define HOLD_NS 300000000ull             // a read keeps the disk this long before the next one gets it
+
 // The record goes straight to its place in the message: everything before it has a size known in advance.
 enum entry { SENT, WAIT, GONE };
 static size_t put_entry(struct nl_conn *c, int i, uint8_t *out, size_t cap, enum entry *what, uint64_t *avail)
@@ -170,7 +172,7 @@ static size_t put_entry(struct nl_conn *c, int i, uint8_t *out, size_t cap, enum
     bool disk = len < 0;
     *what = SENT;
     if (disk) {
-        if (c->seeking >= 0 && c->seeking != i) { *what = WAIT; return 0; }
+        if ((c->seeking >= 0 && c->seeking != i) || (c->holding >= 0 && c->holding != i)) { *what = WAIT; return 0; }
         uint32_t size;
         enum nl_find f = nl_disk_find(c->store, r->queue, r->next, &size, avail);
         c->seeking = f == NL_GONE ? -1 : i;
@@ -197,6 +199,7 @@ static size_t put_entry(struct nl_conn *c, int i, uint8_t *out, size_t cap, enum
         *avail = got == NL_AGAIN ? r->next : nl_add(r->next, 1);
         return 0;
     }
+    if (disk && c->holding != i) { c->holding = i; c->held_ns = c->clock->mono_ns(); }
     read.data.data = at;
     normfs_response_encode(&m, out, n);
     return n;
@@ -215,6 +218,12 @@ size_t nl_conn_output(struct nl_conn *c, uint8_t *out, size_t cap, void *scratch
     while (c->top > 0 && !c->reads[c->top - 1].used) c->top--;
     if (c->seeking >= c->top || (c->seeking >= 0 && !c->reads[c->seeking].used)) c->seeking = -1;
     c->waiting = false;
+    // To find a place on disk costs much more than to go on from it, above all in a packed file: there is one decoder, and it
+    // begins at the start of the file. If the reads took turns after every record, they would only ever search.
+    if (c->holding >= 0) {
+        const struct nl_read *h = &c->reads[c->holding];
+        if (c->holding >= c->top || !h->used || h->fail || h->next > h->end || c->clock->mono_ns() - c->held_ns > HOLD_NS) c->holding = -1;
+    }
     for (int k = 0; k < c->top; k++) {
         int i = (c->turn + k) % c->top;
         struct nl_read *r = &c->reads[i];

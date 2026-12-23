@@ -34,6 +34,7 @@ struct nl_disk;
 struct nl_store {
     struct nl_queue queues[NL_QUEUES];
     int queue_count;
+    int reserved;                        // 1 + a queue that clients may read but not write, 0: none
     struct normfs_wal_page pages[NL_PAGES];
     size_t pages_used;
     uint8_t *arena;

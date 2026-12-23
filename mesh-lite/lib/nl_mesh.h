@@ -29,6 +29,7 @@ struct nl_mesh_config {
     bool (*send)(void *ctx, const struct nl_mesh_addr *to, const uint8_t *d, uint32_t len);     // false: no room now, the rest waits
     bool (*save)(void *ctx, int slot, const void *d, uint32_t len);       // must be on flash or disk when it returns true
     bool (*load)(void *ctx, int slot, void *d, uint32_t len);
+    bool (*allowed)(const uint8_t id[48]);                                // may be NULL: every paired peer. False: it can connect, but opens no stream
     bool (*open)(void *ctx, int stream, uint16_t port);                   // a peer opens a stream to our port; false refuses it
     uint32_t (*recv)(void *ctx, int stream, const uint8_t *d, uint32_t len);     // how many bytes were taken; the rest comes again
     void (*finished)(void *ctx, int stream);                              // the peer will send no more
@@ -50,6 +51,9 @@ void nl_mesh_abort(struct nl_mesh *m, int stream, uint64_t now);          // `cl
 const uint8_t *nl_mesh_id(const struct nl_mesh *m);                       // 48 bytes
 uint32_t nl_mesh_invite(const struct nl_mesh *m, char *out, uint32_t cap);     // SECRET: who has it, gets in. Add "?direct=ip:port"
 int nl_mesh_connected(const struct nl_mesh *m);
+struct nl_mesh_view { uint32_t peer, session; bool connected, relayed; int code; uint8_t id[48], ip[4]; uint16_t port; };      // code: the peer's own word for its goodbye, -1: none. relayed: the address is the relay's
+bool nl_mesh_look(const struct nl_mesh *m, int k, struct nl_mesh_view *v);        // k from 0 to NL_MESH_PEERS - 1, false: nobody. peer and session are never used twice. From the mesh's task
+uint64_t nl_mesh_stream(const struct nl_mesh *m, int stream, uint8_t id[48]);     // the peer's number for it, and the peer
 int nl_mesh_relayed(const struct nl_mesh *m);                             // how many of them go through the relay
 void nl_mesh_keys(const struct nl_mesh *m, const uint8_t **sign, const uint8_t **contact);        // our public keys, 1952 and 1184 bytes; they never change
 bool nl_mesh_sign(const struct nl_mesh *m, const uint8_t *d, uint32_t len, uint8_t *sig);         // 3309 bytes, with our own key. From any task, with 24 kB of stack

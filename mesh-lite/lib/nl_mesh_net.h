@@ -5,6 +5,7 @@
 struct nl_mesh_net_config {
     struct nl_mesh_config mesh;          // root_seed, port, wall_s, save, load and ctx (for save and load); the rest is filled in here
     uint16_t normfs_port, web_port;      // for mesh ports 1 and 2; 0 refuses
+    void (*opened)(uint16_t local_port, uint16_t mesh_port, const uint8_t id[48], uint64_t stream);       // may be NULL: the connection from 127.0.0.1:<local_port> is this stream
 };
 struct nl_mesh_net;
 uint32_t nl_mesh_net_size(void);

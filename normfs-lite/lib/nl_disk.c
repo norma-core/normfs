@@ -904,7 +904,7 @@ uint64_t nl_disk_upload_left(struct nl_store *s)
     lock(s->disk);
     for (int i = 0; i < s->queue_count; i++) {
         const struct nl_disk_queue *q = &s->disk->q[i];
-        if (q->has_files && q->archive && q->pack_next > up_begin(q)) n += q->pack_next - up_begin(q);
+        if (q->has_files && q->archive && !(s->disk->skip && s->disk->skip(s->queues[i].name)) && q->pack_next > up_begin(q)) n += q->pack_next - up_begin(q);
     }
     unlock(s->disk);
     return n;
@@ -919,7 +919,7 @@ bool nl_disk_upload_next(struct nl_store *s, struct nl_upload *out, char *key, s
     for (int k = 0; k < s->queue_count && !found; k++) {
         int i = (d->up.turn + k) % s->queue_count;
         struct nl_disk_queue *q = &d->q[i];
-        if (!q->on || !q->has_files || !q->archive || q->sent == 0) continue;
+        if (!q->on || !q->has_files || !q->archive || q->sent == 0 || (d->skip && d->skip(s->queues[i].name))) continue;
         q->sent = up_begin(q);
         if (q->left_out && q->left_out < q->first_file) q->left_out = 0;
         for (int tries = 0; tries < 8 && q->sent < q->pack_next; tries++, q->sent++) {

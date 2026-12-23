@@ -28,6 +28,8 @@ struct nl_conn {
     int top;                             // places from here on were never used
     int turn;                            // reads take turns
     int seeking;                         // the read that searches on disk now, one at a time; -1: none
+    int holding;                         // the read that got its last record from disk; the others leave the disk to it for a while; -1: none
+    uint64_t held_ns;                    // since then
     bool waiting;                        // the search is not over: ask for output again soon
     uint32_t skipped;                    // times a follower had to jump over records that are gone
 };

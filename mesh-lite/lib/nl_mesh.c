@@ -52,7 +52,8 @@ struct peer {
     bool direct_last;                    // the last call went to the direct address: the relay is next
     uint8_t nonce[16];                   // of our path samples
     struct nl_mesh_addr hint[HINTS];     // where the peer says it can be reached directly
-    uint32_t hints, tries;
+    uint32_t hints, tries, sessions;
+    int code;
     uint64_t next_try;
 };
 struct relay {
@@ -158,6 +159,16 @@ int nl_mesh_relayed(const struct nl_mesh *m)
     for (uint32_t i = 0; i < m->count; i++) n += is_connected(&m->links[i]) && route_now(m, i, &a) && a.relayed;
     return n;
 }
+bool nl_mesh_look(const struct nl_mesh *m, int k, struct nl_mesh_view *v)
+{
+    if (k < 0 || (uint32_t)k >= m->count) return false;
+    const struct peer *p = &m->peers[k];
+    struct nl_mesh_addr a = {0};
+    *v = (struct nl_mesh_view){.peer = p->serial, .session = p->sessions, .connected = p->connected && is_connected(&m->links[k]), .code = p->code};
+    memcpy(v->id, p->s.id, MESH_ID_SIZE);
+    if (v->connected && route_now(m, (uint32_t)k, &a)) { v->relayed = a.relayed; v->port = a.port; memcpy(v->ip, a.ip, 4); }
+    return true;
+}
 bool nl_mesh_on_relay(const struct nl_mesh *m, uint64_t now) { return m->relay.on && m->relay.answered && now - m->relay.answered < MESH_RELAY_TTL_MS; }
 
 // Seals one plaintext for the peer and sends it.
@@ -207,6 +218,15 @@ static struct stream *find(struct nl_mesh *m, uint32_t serial, uint64_t id)
 {
     for (int k = 0; k < NL_MESH_STREAMS; k++) if (m->streams[k].used && m->streams[k].peer == serial && m->streams[k].id == id) return &m->streams[k];
     return NULL;
+}
+
+static uint32_t index_of(const struct nl_mesh *m, uint32_t serial);
+uint64_t nl_mesh_stream(const struct nl_mesh *m, int stream, uint8_t id[48])
+{
+    const struct stream *s = &m->streams[stream];
+    uint32_t i = index_of(m, s->peer);
+    if (i != MESH_NO_LINK) memcpy(id, m->peers[i].s.id, MESH_ID_SIZE); else memset(id, 0, MESH_ID_SIZE);
+    return s->id;
 }
 
 static uint32_t index_of(const struct nl_mesh *m, uint32_t serial)
@@ -309,7 +329,7 @@ static void new_stream(struct nl_mesh *m, uint32_t i, const mesh_stream_header *
     if (add > 0) { p->syns = least(p->syns + add, 32); p->syn_at = now; }
     struct stream *s = NULL;
     for (int k = 0; k < NL_MESH_STREAMS && !s; k++) if (!m->streams[k].used) s = &m->streams[k];
-    if (p->syns == 0) { send_reset(m, i, h->stream_id, now); return; }
+    if (p->syns == 0 || (m->c.allowed && !m->c.allowed(p->s.id))) { send_reset(m, i, h->stream_id, now); return; }
     if (!s) return;                      // full: the peer asks again for 15 s, a place may come free
     p->syns--;
     memset(s, 0, offsetof(struct stream, tx));
@@ -845,6 +865,7 @@ void nl_mesh_receive(struct nl_mesh *m, const struct nl_mesh_addr *from, const u
             end_session(m, i, now);
             return;
         }
+        if (!p->connected) { p->sessions++; p->code = -1; }
         p->connected = true;
         p->last_in = p->used = now;
         p->pings = 0;
@@ -858,6 +879,7 @@ void nl_mesh_receive(struct nl_mesh *m, const struct nl_mesh_addr *from, const u
         poll_link(m, i, now);
         send_hints(m, i, !m->links[i].local_is_a, now);
     } else if (event == MESH_LINK_CLOSED) {
+        p->code = n > 0 ? m->in[0] : -1;
         end_session(m, i, now);
     } else if (event == MESH_LINK_DATA) {
         on_record(m, i, path, path_len, m->in, n, current, number, now);

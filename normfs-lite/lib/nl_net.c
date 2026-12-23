@@ -31,6 +31,7 @@ struct peer {
     bool pieces, piece_text;
     uint64_t heard_ms, moved_ms;
     bool close_after;                    // close when tx is out
+    bool bye;                            // the client closed the WebSocket
     bool refused;                        // more input may come: closing at once would cut the answer off
     uint64_t rest_ms;                    // so it is thrown away until then
     uint8_t ctl[128];                    // one waiting pong or close
@@ -101,8 +102,26 @@ int nl_net_peers(const struct nl_net *n)
     return k;
 }
 
-static void drop(struct peer *p)
+enum { END = 3, BROKEN = 4, WRONG = 5, SILENT = 6, WS_CLOSED = 7 };             // normfs.connections.CloseReason
+
+static void tell(struct nl_net *n, const struct peer *p, enum nl_link_what what, int reason)
 {
+    if (!n->cfg.link) return;
+    struct nl_link l = {.what = what, .peer = (int)(p - n->peers), .service = p->kind == TCP ? 2 : p->kind == HTTP ? 3 : 4, .reason = reason};
+    if (what == NL_LINK_OPEN) {
+        struct sockaddr_in a = {0}, b = {0};
+        socklen_t al = sizeof a, bl = sizeof b;
+        getpeername(p->fd, (struct sockaddr *)&a, &al);
+        getsockname(p->fd, (struct sockaddr *)&b, &bl);
+        l.remote_ip = a.sin_addr.s_addr; l.remote_port = ntohs(a.sin_port);
+        l.local_ip = b.sin_addr.s_addr; l.local_port = ntohs(b.sin_port);
+    }
+    n->cfg.link(&l);
+}
+
+static void drop(struct nl_net *n, struct peer *p, int reason)
+{
+    tell(n, p, NL_LINK_CLOSE, p->bye ? WS_CLOSED : reason);
     if (p->file) fclose(p->file);
     p->file = NULL;
     close(p->fd);
@@ -110,9 +129,9 @@ static void drop(struct peer *p)
 }
 
 // The answer is out
-static void finish(struct peer *p, uint64_t now)
+static void finish(struct nl_net *n, struct peer *p, uint64_t now)
 {
-    if (!p->refused || (p->rest_ms && now > p->rest_ms)) { drop(p); return; }
+    if (!p->refused || (p->rest_ms && now > p->rest_ms)) { drop(n, p, END); return; }
     if (!p->rest_ms) { shutdown(p->fd, SHUT_WR); p->rest_ms = now + 500; }
 }
 
@@ -134,6 +153,7 @@ static void welcome(struct nl_net *n, int listener, enum kind kind, uint64_t now
     memset(p, 0, offsetof(struct peer, conn));
     *p = (struct peer){.kind = kind, .fd = fd, .rx = rx, .tx = tx, .heard_ms = now, .moved_ms = now};
     if (kind == TCP) nl_conn_init(&p->conn, n->store, n->cfg.clock);
+    tell(n, p, NL_LINK_OPEN, 0);
 }
 
 // ---- HTTP
@@ -270,6 +290,7 @@ static void http_request(struct nl_net *n, struct peer *p, size_t head)
         p->tx_end = (size_t)sprintf((char *)p->tx, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                                                    "Sec-WebSocket-Accept: %s\r\n\r\n", acc);
         p->kind = WS;
+        tell(n, p, NL_LINK_UPGRADE, 0);
         nl_conn_init(&p->conn, n->store, n->cfg.clock);
         return;
     }
@@ -284,7 +305,7 @@ static void http_request(struct nl_net *n, struct peer *p, size_t head)
     size_t pl = strlen(path);
     while (pl && path[pl - 1] == '/') path[--pl] = 0;
     // The viewer's own pages, as in the real station
-    bool page = pl == 0 || !strcmp(path, "history") || !strcmp(path, "st3215-bus-calibration") || !strcmp(path, "st3215-bind-motors") ||
+    bool page = pl == 0 || !strcmp(path, "history") || !strcmp(path, "connections") || !strcmp(path, "st3215-bus-calibration") || !strcmp(path, "st3215-bind-motors") ||
                 (n->cfg.api && !from_here(p) && (!strcmp(path, "cloud") || !strcmp(path, "cloud-setup")));
     if (page) path = "index.html";
     FILE *f = open_asset(n, path, gzip, &zipped);
@@ -326,12 +347,12 @@ static bool step(struct nl_net *n, struct peer *p, uint64_t now)
         if (p->rx_len < 8) return false;
         uint64_t len = 0;
         for (int i = 7; i >= 0; i--) len = len << 8 | p->rx[i];
-        if (len > n->cfg.rx_cap - 8) { drop(p); return false; }
+        if (len > n->cfg.rx_cap - 8) { drop(n, p, WRONG); return false; }
         if (p->rx_len < 8 + len) return false;
         if (len > 0) {
             enum nl_input r = nl_conn_input(&p->conn, p->rx + 8, (size_t)len, n->scratch);
             if (r == NL_BUSY) return false;
-            if (r == NL_BAD) { drop(p); return false; }
+            if (r == NL_BAD) { drop(n, p, WRONG); return false; }
         }
         p->heard_ms = now;
         eat(p, 0, 8 + (size_t)len);
@@ -351,7 +372,7 @@ static bool step(struct nl_net *n, struct peer *p, uint64_t now)
             return p->kind == WS;
         }
         if (!body && p->rx_len > 4096) answer(p, "431 Request Header Fields Too Large");
-        else if (now - p->heard_ms > TCP_IDLE_MS) drop(p);
+        else if (now - p->heard_ms > TCP_IDLE_MS) drop(n, p, SILENT);
         return false;
     }
     // WebSocket: a finished message in pieces waits at the start while the session is busy
@@ -359,7 +380,7 @@ static bool step(struct nl_net *n, struct peer *p, uint64_t now)
     uint8_t *q = p->rx + p->msg_len;
     int r = nl_ws_head_read(q, p->rx_len - p->msg_len, &h);
     if (r == 0) return false;
-    if (r < 0 || h.len > n->cfg.rx_cap - p->msg_len - 14) { drop(p); return false; }
+    if (r < 0 || h.len > n->cfg.rx_cap - p->msg_len - 14) { drop(n, p, WRONG); return false; }
     if (p->rx_len - p->msg_len < h.size + h.len) return false;
     size_t len = (size_t)h.len;
     uint8_t *body = q + h.size;
@@ -370,12 +391,13 @@ static bool step(struct nl_net *n, struct peer *p, uint64_t now)
             size_t k = nl_ws_head_write(p->ctl, h.opcode == 8 ? 8 : 10, len);
             memcpy(p->ctl + k, body, len);
             p->ctl_len = (uint8_t)(k + len);
-        } else if (h.opcode != 10) { drop(p); return false; }
+            p->bye |= h.opcode == 8;
+        } else if (h.opcode != 10) { drop(n, p, WRONG); return false; }
         eat(p, p->msg_len, h.size + len);
         return true;
     }
     bool first = h.opcode != 0;
-    if (h.opcode > 2 || first == p->pieces) { drop(p); return false; }
+    if (h.opcode > 2 || first == p->pieces) { drop(n, p, WRONG); return false; }
     bool text = first ? h.opcode == 1 : p->piece_text;
     if (first && h.fin && !text) {                       // the usual case: one whole message, used where it lies
         for (size_t i = 0; i < len; i++) body[i] ^= h.mask[i & 3];
@@ -471,21 +493,21 @@ static void push(struct nl_net *n, struct peer *p, uint64_t now)
     for (int k = 0; k < 4 && wants_out(n, p); k++) {
         ssize_t s = send(p->fd, p->tx + p->tx_at, p->tx_end - p->tx_at, MSG_NOSIGNAL);
         if (s < 0) {
-            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) { drop(p); return; }
+            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) { drop(n, p, BROKEN); return; }
             break;
         }
         p->tx_at += (size_t)s;
         n->sent += (uint64_t)s;
         p->moved_ms = now;
     }
-    if (p->close_after && p->tx_at >= p->tx_end && !p->file) finish(p, now);
+    if (p->close_after && p->tx_at >= p->tx_end && !p->file) finish(n, p, now);
 }
 
 static void pull(struct nl_net *n, struct peer *p, uint64_t now)
 {
     if (p->rest_ms) p->rx_len = 0;
     ssize_t r = recv(p->fd, p->rx + p->rx_len, n->cfg.rx_cap - p->rx_len, 0);
-    if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) { drop(p); return; }
+    if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) { drop(n, p, r == 0 ? END : BROKEN); return; }
     if (r > 0) { p->rx_len += (size_t)r; n->received += (uint64_t)r; }
     (void)now;
 }
@@ -506,7 +528,7 @@ void nl_net_poll(struct nl_net *n, int wait_ms)
         // A search on disk goes on in push() only: one slow step in a round, or the others wait too long for their next piece.
         bool searching = (p->kind == TCP || p->kind == WS) && p->conn.waiting && p->tx_at >= p->tx_end;
         if (!searching && wants_out(n, p)) FD_SET(p->fd, &out);
-        else { p->moved_ms = now; if (p->close_after) { finish(p, now); if (p->kind == FREE) continue; } }
+        else { p->moved_ms = now; if (p->close_after) { finish(n, p, now); if (p->kind == FREE) continue; } }
         if (p->fd > top) top = p->fd;
     }
     for (int i = 0; i < NL_PEERS; i++) if ((n->peers[i].kind == TCP || n->peers[i].kind == WS) && n->peers[i].conn.waiting) wait_ms = n->store->disk && n->store->disk->refused ? 2 : 0;    // a search on disk goes on, or tries again soon
@@ -522,8 +544,8 @@ void nl_net_poll(struct nl_net *n, int wait_ms)
         if (p->kind == FREE) continue;
         push(n, p, now);
         if (p->kind == FREE) continue;
-        if (p->kind == TCP && now - p->heard_ms > TCP_IDLE_MS) drop(p);
-        else if (now - p->moved_ms > STUCK_MS) drop(p);
+        if (p->kind == TCP && now - p->heard_ms > TCP_IDLE_MS) drop(n, p, SILENT);
+        else if (now - p->moved_ms > STUCK_MS) drop(n, p, SILENT);
     }
     if (n->listen_tcp >= 0 && FD_ISSET(n->listen_tcp, &in)) welcome(n, n->listen_tcp, TCP, now);
     if (n->listen_web >= 0 && FD_ISSET(n->listen_web, &in)) welcome(n, n->listen_web, HTTP, now);
