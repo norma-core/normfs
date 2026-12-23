@@ -10,6 +10,7 @@ struct nl_net_config {
     size_t rx_cap;                       // the largest request, per connection
     size_t tx_cap;                       // the largest record + 64, per connection
     const char *web_root;                // folder with the viewer; "name.gz" is preferred. NULL: none
+    const char *page;                    // HTML to show when web_root has no index.html. May be NULL
     const struct nl_clock *clock;
 };
 

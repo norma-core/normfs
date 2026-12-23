@@ -217,7 +217,12 @@ static void http_request(struct nl_net *n, struct peer *p, size_t head)
     if (f && fseek(f, 0, SEEK_END) == 0) size = ftell(f);
     if (size < 0 || fseek(f, 0, SEEK_SET) != 0) {
         if (f) fclose(f);
-        answer(p, "404 Not Found");
+        size_t n_page = page && n->cfg.page ? strlen(n->cfg.page) : 0;
+        if (n_page == 0 || n_page + 200 > n->cfg.tx_cap) { answer(p, "404 Not Found"); return; }
+        p->tx_at = 0;
+        p->tx_end = (size_t)sprintf((char *)p->tx, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %u\r\nCache-Control: no-store\r\n"
+                                    "Connection: close\r\n\r\n%s", (unsigned)n_page, body ? n->cfg.page : "");
+        p->close_after = true;
         return;
     }
     // Files under assets/ carry a hash in the name; the 3D models never change.
@@ -337,7 +342,8 @@ static void fill(struct nl_net *n, struct peer *p)
     if (p->tx_at < p->tx_end) return;
     p->tx_at = p->tx_end = 0;
     if (p->file) {
-        p->tx_end = fread(p->tx, 1, n->cfg.tx_cap, p->file);
+        size_t part = n->cfg.tx_cap < 16384 ? n->cfg.tx_cap : 16384;        // from a slow card the others should not wait long
+        p->tx_end = fread(p->tx, 1, part, p->file);
         if (p->tx_end == 0) { fclose(p->file); p->file = NULL; }
         return;
     }

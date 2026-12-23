@@ -29,6 +29,7 @@ def fields(b):
         if t & 7 == 0: out.append((t >> 3, rv()))
         elif t & 7 == 2:
             n = rv(); assert i + n <= len(b); out.append((t >> 3, b[i:i + n])); i += n
+        elif t & 7 == 5: out.append((t >> 3, b[i:i + 4])); i += 4
         else: raise ValueError("wire type")
     return out
 def key(msg):
