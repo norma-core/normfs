@@ -10,8 +10,8 @@ class Station:
         os.makedirs(s.d + "/s"); w = s.d + "/www"; os.makedirs(w + "/mesh/assets"); s.big = os.urandom(3000000)
         for f, b in (("index.html", b"<own>"), ("mesh/index.html", b"<mesh>"), ("mesh/assets/a.js", s.big), ("secret.txt", b"no")): open(f"{w}/{f}", "wb").write(b)
         P = s.P; s.R = f"{ME}:{P + 2}"; s.id = subprocess.run([C, s.d + "/c", "id"], capture_output=True, text=True, timeout=20).stdout.strip(); assert len(s.id) == 96
-        s.run("r", [B + "/mesh_relay", str(P + 2)], {"DELAY": "70"} if name == "slow" else {}); s.run("l", [L, str(P + 3), str(P + 4), "ab" * 32, w, "262144", "4"], {"FILES": str(P + 5)}); who = "11" * 48 if name == "other peer" else s.id
-        s.run("s", [B + "/mesh_server", str(P), str(P + 3), str(P + 4), s.d + "/s", s.R], {"VIEWER": who, "VIEWER_PORT": str(P + 6), "VIEWER_FILES": str(P + 5), **({"SLOW": "450"} if name == "slow" else {})}); s.said("s", "ready", 10)
+        s.run("r", [B + "/mesh_relay", str(P + 2)], {"DELAY": "70"} if name == "slow" else {}); s.run("l", [L, str(P + 3), str(P + 4), "ab" * 32, w, "262144", "4"], {"FILES": str(P + 5), "LOCAL_IS_MESH": "1"}); who = "11" * 48 if name == "other peer" else s.id
+        s.run("s", [B + "/mesh_server", str(P), str(P + 3), str(P + 4), s.d + "/s", s.R], {"VIEWER": who, "VIEWER_PORT": str(P + 6), "VIEWER_FILES": str(P + 5), **({"SLOW": "450"} if name == "slow" else {})}); assert s.said("s", "ready", 30), "no station"
         open(s.d + "/invite", "w").write(open(s.d + "/s/invite").read().split("?")[0] + "?relay=" + s.R); time.sleep(0.5)
     def ok(s, c, what, more=""):
         global checks
@@ -52,7 +52,7 @@ def stay(s):
     s.ok(http(f, "/api", "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n")[0] == 404, "no WebSocket on port 2")
     got = []; t = [threading.Thread(target=lambda: got.append(http(f, "/assets/a.js")[1] == s.big)) for _ in range(8)]; b = time.time(); [x.start() for x in t]; c = Queue(q)
     a = pb.key(c.ask(pb.write(5, "x", [b"from outside"]))); s.ok(a == ("write", 5), "a command goes in beside 8 downloads", a); [x.join(40) for x in t]; s.ok(got == [True] * 8, "8 files of 3 MB at a time, with 4 places", f"{time.time() - b:.1f} s")
-    time.sleep(12); s.ok(pb.key(Queue(q).ask(pb.write(6, "x", [b"later"]))) == ("write", 6) and "ended" not in s.log("s"), "renewed: still in after more than 10 s")
+    quiet = Queue(q); quiet.ask(pb.ping(1)); time.sleep(12); s.ok(pb.key(quiet.ask(pb.ping(2)))[0] == "ping", "a stream that was silent for 12 s is still open"); s.ok(pb.key(Queue(q).ask(pb.write(6, "x", [b"later"]))) == ("write", 6) and "ended" not in s.log("s"), "renewed: still in after more than 10 s")
     s.procs["s"].send_signal(signal.SIGUSR1); s.ok(s.said("s", "access ended.*link with the cloud changed", 3) and s.said("c", "the station ended it", 5), "a change of the link with the cloud ends it")
     time.sleep(1); s.go("stay"); time.sleep(1); s.ok(s.said("s", r"(?s)ended.*\n(.*\n)*", 1), "first one is over"); n = s.log("c").count("ready"); t = time.time()
     while s.log("c").count("ready") < 2 and time.time() - t < 30: time.sleep(0.1)
@@ -62,7 +62,7 @@ def one(what, *want):
     return f
 def slow(s):                                                 # the browser asks again every 0.6 s, and that must not start our side of the handshake anew
     t = []; order = set()
-    for _ in range(7): s.go("once"); s.procs["c"].wait(40); x = s.log("c"); order.add(re.findall("calls first: (.*)", x)[-1]); m = re.findall(r"browser is connected after (\d+)", x); t.append(int(m[-1]) if len(m) == len(t) + 1 else 99999)
+    for _ in range(7): s.go("once"); s.procs["c"].wait(75); x = s.log("c"); order.add(re.findall("calls first: (.*)", x)[-1]); m = re.findall(r"browser is connected after (\d+)", x); t.append(int(m[-1]) if len(m) == len(t) + 1 else 99999)
     s.ok(max(t) < 3500 and len(order) == 2, "a slow station is reached in 3.5 s, whoever starts", f"{t} ms, {order}")
 def nobody(s): s.go("stay"); s.procs["c"].wait(60); s.ok("address after" not in s.log("c") and "access" not in s.log("s"), "a peer that is not the cloud gets nothing", s.log("c").strip().split("\n")[-1])
 def local(s):                                                # requests as bytes, straight to the port

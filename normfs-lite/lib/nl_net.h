@@ -29,6 +29,8 @@ struct nl_net_config {
     uint16_t tcp_port, web_port;         // 0: off
     uint16_t files_port;                 // 0: off. Only from this machine, for a browser that comes through the cloud: the files of the viewer in its build
                                          // for that ("mesh/index.html", "mesh/assets/"), and nothing else: no WebSocket, no programs, no other files
+    bool local_is_mesh;                  // NormFS clients from 127.x are streams of the mesh. As in NormFS, these may be silent, or take nothing, for as long as they
+                                         // like: NormaCore Cloud speaks only every 10 s, and the mesh closes the stream itself when the other side is gone
     size_t rx_cap;                       // the largest request, per connection
     size_t tx_cap;                       // the largest record + 64, per connection
     const char *web_root;                // folder with the viewer; "name.gz" is preferred. NULL: none

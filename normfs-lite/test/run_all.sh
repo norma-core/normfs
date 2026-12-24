@@ -11,6 +11,7 @@ declare -A P
 job() { local n=$1; shift; timeout 110 "$@" > "$T/$n" 2>&1 & P[$n]=$!; }
 job engine "$T/ts"
 job websocket python3 test/ws_test.py
+job silent python3 test/silent.py
 job fixed python3 test/compare.py 1 1 fixed
 job follows python3 test/compare.py 2 1 follows
 job broken python3 test/compare.py 3 1 broken

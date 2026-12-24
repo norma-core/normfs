@@ -32,6 +32,7 @@ struct peer {
     uint64_t heard_ms, moved_ms;
     bool close_after;                    // close when tx is out
     bool files;                          // from files_port
+    bool patient;                        // a NormFS stream of the mesh
     bool bye;                            // the client closed the WebSocket
     bool refused;                        // more input may come: closing at once would cut the answer off
     uint64_t rest_ms;                    // so it is thrown away until then
@@ -140,7 +141,9 @@ static void finish(struct nl_net *n, struct peer *p, uint64_t now)
 
 static void welcome(struct nl_net *n, int listener, enum kind kind, uint64_t now)
 {
-    int fd = accept(listener, NULL, NULL), one = 1;
+    struct sockaddr_in from = {0};
+    socklen_t fl = sizeof from;
+    int fd = accept(listener, (struct sockaddr *)&from, &fl), one = 1;
     if (fd < 0) return;
     struct peer *p = NULL;
     for (int i = 0; i < NL_PEERS && !p; i++) if (n->peers[i].kind == FREE) p = &n->peers[i];
@@ -154,7 +157,8 @@ static void welcome(struct nl_net *n, int listener, enum kind kind, uint64_t now
     setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof count);
     uint8_t *rx = p->rx, *tx = p->tx;
     memset(p, 0, offsetof(struct peer, conn));
-    *p = (struct peer){.kind = kind, .fd = fd, .rx = rx, .tx = tx, .heard_ms = now, .moved_ms = now, .files = listener == n->listen_files};
+    *p = (struct peer){.kind = kind, .fd = fd, .rx = rx, .tx = tx, .heard_ms = now, .moved_ms = now, .files = listener == n->listen_files,
+                       .patient = kind == TCP && n->cfg.local_is_mesh && ntohl(from.sin_addr.s_addr) >> 24 == 127};
     if (kind == TCP) nl_conn_init(&p->conn, n->store, n->cfg.clock);
     tell(n, p, NL_LINK_OPEN, 0);
 }
@@ -569,6 +573,7 @@ void nl_net_poll(struct nl_net *n, int wait_ms)
         if (p->kind == FREE) continue;
         push(n, p, now);
         if (p->kind == FREE) continue;
+        if (p->patient) continue;
         if (p->kind == TCP && now - p->heard_ms > TCP_IDLE_MS) drop(n, p, SILENT);
         else if (now - p->moved_ms > STUCK_MS) drop(n, p, SILENT);
     }
