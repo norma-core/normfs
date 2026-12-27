@@ -312,6 +312,11 @@ Use ncmesh 0.3.x on the server, clients and relays. Upgrade peers before
 switching the relays. Older clients can fail to discover a peer because
 0.3.0 relays omit its IP address and port from discovery replies.
 
+The built-in Mesh endpoint uses configured relays as seeds to discover
+verified public volunteer relays. A volunteer can see the connecting IP
+and traffic timing. Without a seed there is no public relay discovery.
+Applications that supply a shared Mesh endpoint control discovery themselves.
+
 The [Go Mesh client](normfs_go/README.md#connect-over-mesh) uses
 `NewMeshClient` with a caller-owned endpoint and an optional direct address.
 
@@ -570,8 +575,13 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.11** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.12** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.12 uses ncmesh 0.3.3 in the Rust server and Go client.
+A second connection using the same peer identity from a different path
+can no longer displace a responsive session during the duplicate guard
+interval.
 
 Version 0.7.11 raises the Rust server’s minimum ncmesh version to 0.3.2
 and updates the Go client to the same revision. If a silent peer starts

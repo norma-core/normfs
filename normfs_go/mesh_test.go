@@ -248,7 +248,12 @@ func checkConnectionLog(t *testing.T, c MeshClient, peer ncmesh.ID, relay bool) 
 func exerciseMesh(t *testing.T, relay bool, caller, server byte) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	ep, err := ncmesh.Open(ncmesh.Config{RelayOnly: relay, Listen: "127.0.0.1:0", StateDir: meshState(t, caller)})
+	ep, err := ncmesh.Open(ncmesh.Config{
+		RelayOnly:             relay,
+		Listen:                "127.0.0.1:0",
+		StateDir:              meshState(t, caller),
+		EnableCommunityRelays: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

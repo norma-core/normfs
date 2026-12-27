@@ -508,12 +508,32 @@ async fn embedded_endpoint_discovers_a_named_relay_from_its_mesh_socket() {
     assert_eq!(shared.hosts.udp, [relay]);
     assert!(shared.relays.is_empty());
     let mut buf = [0; ncmesh::UDP_CAP];
-    let (len, from) = timeout(TIMEOUT, receiver.recv_from(&mut buf))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(from, handle.local_addr());
-    assert_eq!(len, ncmesh::RELAY_HELLO_SIZE);
+    let mut reply = [0; ncmesh::UDP_CAP];
+    let clock = ncmesh::MonotonicClock::new();
+    let mut state = ncmesh::RelayState::new(4, 4, 64, 1, clock.now_ms()).unwrap();
+    let local = receiver.local_addr().unwrap();
+    // Complete a real relay binding before checking the catalog request.
+    timeout(TIMEOUT, async {
+        loop {
+            let (len, from) = receiver.recv_from(&mut buf).await.unwrap();
+            assert_eq!(from, handle.local_addr());
+            let path = ncmesh::EncodedPath::from_sockets(&[1; 16], 1, local, from, &[]).unwrap();
+            let now = clock.now_ms();
+            if let Some(request) = ncmesh::protobuf::RelaysRequest::read(&buf[..len]) {
+                let slot = state.find_slot_by_path(&path, now).unwrap();
+                assert_eq!(request.circuit, slot.circuit_id.as_bytes());
+                assert_eq!(
+                    request.transports,
+                    ncmesh::service::RELAYS_TRANSPORT_UDP | ncmesh::service::RELAYS_TRANSPORT_TCP
+                );
+                break;
+            }
+            let (size, _) = state.receive(&buf[..len], &path, &mut reply, now).unwrap();
+            receiver.send_to(&reply[..size], from).await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
     endpoint.run_until(async { Ok(()) }).await.unwrap();
     fs.close().await.unwrap();
 }

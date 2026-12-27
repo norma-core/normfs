@@ -42,6 +42,7 @@ impl MeshConfig {
         // ncmesh assigns the first handshake to the lower ID, which can be
         // the listening server even when the remote application called Dial.
         config.auto_connect = true;
+        config.enable_community_relays = true;
         config.set_relays(&self.relays, &self.tcp_relays)?;
 
         let relay = if let Some(addr) = self.self_relay {
