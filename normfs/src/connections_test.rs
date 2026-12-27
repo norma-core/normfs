@@ -215,6 +215,7 @@ async fn mesh_web_upgrade_migration_and_shutdown_share_an_id_and_the_last_path()
         is_initiator: false,
         floor: 1,
         transport: None,
+        relay_url: None,
         relay_trace: Some(trace),
         rtt_ms: Some(0),
         loss_bp: Some(137),
@@ -451,6 +452,7 @@ async fn settled_measurement_is_reported_once_after_rate_limit_expires() {
         is_initiator: false,
         floor: 1,
         transport: None,
+        relay_url: None,
         relay_trace: None,
         rtt_ms: Some(12),
         loss_bp: Some(25),
@@ -620,4 +622,70 @@ fn malformed_connection_records_are_errors() {
     ] {
         assert!(Event::decode(Bytes::copy_from_slice(data)).is_err());
     }
+}
+
+#[tokio::test]
+async fn rejected_duplicate_preserves_the_original_mesh_session_and_close_code() {
+    use crate::server::mesh::{MeshAccess, MeshServer};
+    use ncmesh::service::{MeshService, MeshServiceConfig, PeerEvent, PeerStatus, TransportKind};
+    use ncmesh::stream::MeshStreamMux;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fs = Arc::new(
+        NormFS::new(dir.path().to_owned(), NormFsSettings::default())
+            .await
+            .unwrap(),
+    );
+    let cfg = MeshServiceConfig::new(dir.path().join("mesh"), "127.0.0.1:0".parse().unwrap());
+    let (handle, messages, worker) = MeshService::start(cfg).await.unwrap();
+    let (mux, _) = MeshStreamMux::new(handle.clone(), messages);
+    let (tx, rx) = mpsc::channel(3);
+    let server = MeshServer::new(&mux, fs.clone(), MeshAccess::All)
+        .await
+        .unwrap()
+        .with_peer_events(rx);
+    let peer_id = NodeId([5; 48]);
+    let active_endpoint = "127.0.0.1:7001".parse().unwrap();
+    tx.try_send(PeerEvent::Active(PeerStatus {
+        peer_id,
+        connected: true,
+        is_initiator: false,
+        floor: 1,
+        transport: Some(TransportKind::Direct(active_endpoint)),
+        relay_url: None,
+        relay_trace: None,
+        rtt_ms: None,
+        loss_bp: None,
+    }))
+    .unwrap();
+    tx.try_send(PeerEvent::DuplicateDetected {
+        peer_id,
+        active_endpoint,
+        conflicting_endpoint: "127.0.0.1:7002".parse().unwrap(),
+    })
+    .unwrap();
+    tx.try_send(PeerEvent::Closed {
+        peer_id,
+        peer_code: Some(17),
+    })
+    .unwrap();
+    let task = tokio::spawn(server.run());
+    let log = events(&fs, 3).await;
+    assert_eq!(log[1].kind(), Kind::Connected);
+    assert_eq!(log[1].active_count(), 1);
+    assert_eq!(log[2].kind(), Kind::Disconnected);
+    assert_eq!(log[2].connection_id(), log[1].connection_id());
+    assert_eq!(log[2].remote(), active_endpoint.to_string());
+    assert_eq!(log[2].peer_code(), Some(17));
+    assert_eq!(log[2].active_count(), 0);
+
+    drop(tx);
+    assert_eq!(
+        task.await.unwrap().unwrap_err().kind(),
+        std::io::ErrorKind::BrokenPipe
+    );
+    mux.shutdown().await;
+    handle.shutdown().await;
+    worker.await.unwrap();
+    fs.close().await.unwrap();
 }

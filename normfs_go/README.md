@@ -60,6 +60,10 @@ Use Go 1.26 or later. A Mesh client takes a caller-owned
 The same endpoint can serve other ports, change relays and open additional
 clients. Each client owns one bidirectional stream on virtual port 1.
 
+Set `EnableCommunityRelays: true` on the endpoint to discover verified public
+relays through the configured seeds. A volunteer relay can see the connecting
+IP and traffic timing. The caller controls this setting for shared endpoints.
+
 Start the [Mesh-only server](../README.md#optional-ncmesh-transport) on
 `127.0.0.1:47621`. Keep its permanent invite file private. The example
 uses that file on first connection. Reuse the same client state directory
@@ -82,8 +86,9 @@ import (
 
 func main() {
     peer, err := ncmesh.Open(ncmesh.Config{
-        StateDir: "./client-mesh",
-        Listen:   "127.0.0.1:0",
+        StateDir:              "./client-mesh",
+        Listen:                "127.0.0.1:0",
+        EnableCommunityRelays: true,
     })
     if err != nil {
         log.Fatal(err)
