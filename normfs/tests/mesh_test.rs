@@ -1,7 +1,9 @@
 mod common;
 
 use bytes::Bytes;
-use ncmesh::service::{MeshService, MeshServiceConfig, TransportKind};
+use ncmesh::service::{
+    ConnectDecision, MeshService, MeshServiceConfig, PeerEvent, PeerState, TransportKind,
+};
 use ncmesh::stream::{MeshStream, MeshStreamMux, PORT_NORMFS};
 use ncmesh::MeshAddress;
 use normfs::connections::{ClientTransport, CloseReason, Service, Transport};
@@ -143,7 +145,10 @@ async fn assert_denied(dialer: &MeshStreamMux, id: ncmesh::NodeId) {
     }
 }
 
-async fn exchange(relay: Option<SocketAddr>) {
+async fn exchange(relay: Option<SocketAddr>, defer_admission: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
     let dir = TempDir::new().unwrap();
     let fs = common::memory_fs(&dir, QueueSettings::all_active()).await;
     let endpoint = |name| {
@@ -156,10 +161,25 @@ async fn exchange(relay: Option<SocketAddr>) {
         cfg
     };
 
-    let (client, events, client_task) = MeshService::start(endpoint("client")).await.unwrap();
+    let (client, events, mut client_peers, client_task) =
+        MeshService::start_observed(endpoint("client"))
+            .await
+            .unwrap();
     let (dialer, _) = MeshStreamMux::new(client.clone(), events);
     let allowed = [client.local_node_id()];
     let mut cfg = endpoint(".mesh");
+    let approved = Arc::new(AtomicBool::new(false));
+    if defer_admission {
+        let approved = approved.clone();
+        cfg.connect_hook = Some(Arc::new(move |_| {
+            if approved.load(Ordering::Acquire) {
+                ConnectDecision::Allow
+            } else {
+                // Outlast the test so that only a wakeup can complete enrollment.
+                ConnectDecision::waiting_auth_after(TIMEOUT * 2)
+            }
+        }));
+    }
     if relay.is_none() {
         cfg.root_seed_dir = Some(dir.path().to_owned());
     }
@@ -180,6 +200,19 @@ async fn exchange(relay: Option<SocketAddr>) {
         None => invite.with_direct_addrs([host.local_addr()]),
     };
     client.connect_address(address).await.unwrap();
+    if defer_admission {
+        assert!(matches!(
+            client_peers.recv().await,
+            Some(PeerEvent::WaitingAuth { peer_id, .. }) if peer_id == id
+        ));
+        let pending = host.peer_status(client.local_node_id()).await.unwrap();
+        assert_eq!(pending.state, PeerState::WaitingAuth);
+        assert!(open_connections(&fs).await.is_empty());
+        approved.store(true, Ordering::Release);
+        host.notify_auth_updated(client.local_node_id())
+            .await
+            .unwrap();
+    }
     dialer.wait_peer_connected(id, TIMEOUT).await.unwrap();
     let path = client.peer_status(id).await.unwrap().transport.unwrap();
     match relay {
@@ -480,7 +513,12 @@ async fn silent_peer_releases_its_session_and_idle_normfs_stream() {
 
 #[tokio::test]
 async fn direct_udp_without_relays() {
-    timeout(TIMEOUT, exchange(None)).await.unwrap();
+    timeout(TIMEOUT, exchange(None, false)).await.unwrap();
+}
+
+#[tokio::test]
+async fn deferred_admission_counts_only_the_authorized_session_and_resumes_queue_access() {
+    timeout(TIMEOUT, exchange(None, true)).await.unwrap();
 }
 
 #[tokio::test]
@@ -490,7 +528,7 @@ async fn embedded_relay_without_direct_routes() {
         .unwrap();
     let addr = relay.local_addr().unwrap();
     let task = tokio::spawn(relay.run());
-    timeout(TIMEOUT, exchange(Some(addr))).await.unwrap();
+    timeout(TIMEOUT, exchange(Some(addr), false)).await.unwrap();
     task.abort();
 }
 

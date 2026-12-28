@@ -575,8 +575,14 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.12** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.13** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.13 uses ncmesh 0.4.0 in the Rust server and Go client.
+When a Mesh host defers authorization, the peer stays out of the
+connection log until the session opens. The host can resume the
+handshake as soon as it approves the peer. Queue access still follows
+the server’s peer policy.
 
 Version 0.7.12 uses ncmesh 0.3.3 in the Rust server and Go client.
 A second connection using the same peer identity from a different path

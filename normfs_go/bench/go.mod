@@ -8,9 +8,9 @@ require (
 	github.com/cloudflare/circl v1.6.5 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/klauspost/compress v1.20.5 // indirect
-	github.com/norma-core/ncmesh/src/shared/meshgo v0.0.0-20261227172526-93767627911d // indirect
+	github.com/norma-core/ncmesh/src/shared/meshgo v0.0.0-20261228161048-5562dc064354 // indirect
 	github.com/norma-core/norma-core/shared/gremlin_go v0.0.0-20261203160728-78dd9f3774f1 // indirect
-	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 )
 

@@ -129,7 +129,7 @@ version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
 dependencies = [
- "aws-lc-sys",
+ "aws-lc-sys 0.47.0",
  "zeroize",
 ]
 
@@ -143,6 +143,18 @@ dependencies = [
  "cmake",
  "dunce",
  "fs_extra",
+ "pkg-config",
+]
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82ec955e13eec806cd038e664fd67b891ed5df90d973b525ce6b61464f0e2563"
+dependencies = [
+ "cc",
+ "cmake",
+ "dunce",
  "pkg-config",
 ]
 
@@ -1409,11 +1421,11 @@ dependencies = [
 
 [[package]]
 name = "ncmesh"
-version = "0.3.3"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a9c45918b05a2e377a0c411ce27b4d6aaab6680414b10050b73cb1b4501b36d"
+checksum = "d115ecd701462a7601155ca6f921a1a21d29106066559565491c8579bb2f4978"
 dependencies = [
- "aws-lc-sys",
+ "aws-lc-sys 0.48.0",
  "cc",
  "js-sys",
  "libc",
@@ -1427,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "normfs"
-version = "0.7.12"
+version = "0.7.13"
 dependencies = [
  "bytes",
  "cc",
@@ -1459,7 +1471,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-capi"
-version = "0.7.12"
+version = "0.7.13"
 dependencies = [
  "bytes",
  "env_logger",
@@ -1470,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-cloud"
-version = "0.7.12"
+version = "0.7.13"
 dependencies = [
  "bytes",
  "env_logger",
@@ -1494,7 +1506,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-crypto"
-version = "0.7.12"
+version = "0.7.13"
 dependencies = [
  "aes-gcm",
  "aws-lc-rs",
@@ -1513,7 +1525,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-fs"
-version = "0.7.12"
+version = "0.7.13"
 dependencies = [
  "bytes",
  "cc",
@@ -1528,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-store"
-version = "0.7.12"
+version = "0.7.13"
 dependencies = [
  "bytes",
  "cc",
@@ -1551,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-time"
-version = "0.7.12"
+version = "0.7.13"
 dependencies = [
  "libc",
  "windows-sys 0.101.0",
@@ -1559,7 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-types"
-version = "0.7.12"
+version = "0.7.13"
 dependencies = [
  "bytes",
  "cc",
@@ -1568,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "normfs-wal"
-version = "0.7.12"
+version = "0.7.13"
 dependencies = [
  "bytes",
  "cc",
@@ -2679,7 +2691,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "uintn"
-version = "0.7.12"
+version = "0.7.13"
 dependencies = [
  "bytes",
  "cc",
