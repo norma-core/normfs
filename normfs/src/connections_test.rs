@@ -4,6 +4,7 @@ use crate::{
     Error, NormFS, NormFsSettings, Persist, QueueSettings, ReadPosition, UintN, CONNECTIONS_QUEUE,
 };
 use bytes::Bytes;
+use ncmesh::service::PeerState;
 use ncmesh::NodeId;
 use std::sync::Arc;
 use std::time::Duration;
@@ -212,6 +213,8 @@ async fn mesh_web_upgrade_migration_and_shutdown_share_an_id_and_the_last_path()
     let sample = ncmesh::service::PeerStatus {
         peer_id: peer,
         connected: true,
+        state: PeerState::Connected,
+        next_auth_retry_ms: None,
         is_initiator: false,
         floor: 1,
         transport: None,
@@ -449,6 +452,8 @@ async fn settled_measurement_is_reported_once_after_rate_limit_expires() {
     let mut sample = ncmesh::service::PeerStatus {
         peer_id: peer,
         connected: true,
+        state: PeerState::Connected,
+        next_auth_retry_ms: None,
         is_initiator: false,
         floor: 1,
         transport: None,
@@ -649,6 +654,8 @@ async fn rejected_duplicate_preserves_the_original_mesh_session_and_close_code()
     tx.try_send(PeerEvent::Active(PeerStatus {
         peer_id,
         connected: true,
+        state: PeerState::Connected,
+        next_auth_retry_ms: None,
         is_initiator: false,
         floor: 1,
         transport: Some(TransportKind::Direct(active_endpoint)),

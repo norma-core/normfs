@@ -116,9 +116,9 @@ pub(super) async fn watch(
                 }
             } => match event {
                 Some(PeerEvent::Active(status)) => sessions.observe(&status).await?,
-                // ncmesh rejected the competing handshake. The original session
-                // keeps its connection ID, path and eventual close reason.
-                Some(PeerEvent::DuplicateDetected { .. }) => {}
+                // Pending and rejected handshakes do not open a session or
+                // replace the connection ID and path of an existing one.
+                Some(PeerEvent::WaitingAuth { .. } | PeerEvent::DuplicateDetected { .. }) => {}
                 Some(PeerEvent::Closed { peer_id, peer_code }) => {
                     // A local close also retires the connection. Only an
                     // authenticated remote close contributes a peer code.
