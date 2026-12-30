@@ -575,8 +575,13 @@ can be used with `make -f verify/Makefile docker-verify`.
 
 ## 📊 Status
 
-**v0.7.13** — Active development, API may change before 1.0. The `dev` branch
+**v0.7.14** — Active development, API may change before 1.0. The `dev` branch
 contains the current development version.
+
+Version 0.7.14 uses ncmesh 0.4.1 in the Rust server and Go client.
+Both send 936-byte stream segments so each fits in a single frame
+between relays. On slow links, both wait longer between retransmissions.
+Queue and storage formats stay the same.
 
 Version 0.7.13 uses ncmesh 0.4.0 in the Rust server and Go client.
 When a Mesh host defers authorization, the peer stays out of the
