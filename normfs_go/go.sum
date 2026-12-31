@@ -2,8 +2,8 @@ github.com/cloudflare/circl v1.6.5 h1:O64F26HEqNhznd/hrC5KZXVKYuKM2rx4deZDTc4ihQ
 github.com/cloudflare/circl v1.6.5/go.mod h1:h5LNyxAc5nTue9DS5jT+48en2PSDYt3zdGnz5OstK6c=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
-github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
-github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+github.com/klauspost/compress v1.21.0 h1:sGk6j2IOVftytfzKQhHFlCqk29knNsn5S4tp4k0vNGw=
+github.com/klauspost/compress v1.21.0/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/norma-core/ncmesh/src/shared/meshgo v0.0.0-20261230203921-2c4afa1b800a h1:r99LvrbVLaQxLU3HnPbyKkipj7Z9EXChAw/tXpmwJjU=
 github.com/norma-core/ncmesh/src/shared/meshgo v0.0.0-20261230203921-2c4afa1b800a/go.mod h1:S5x+loNNH9tJ6GLWIBgKgp8PFP6mf6P7XZtA05OEJSE=
 github.com/norma-core/norma-core/shared/gremlin_go v0.0.0-20261203160728-78dd9f3774f1 h1:HZT7Qp+Yy8HxtYxM+B0/KmprbugU2m0Qhtfj4Uj3dyc=
