@@ -1,0 +1,6 @@
+version: "0.2.0"
+description: A small NormFS server in C for the ESP32-S3
+url: https://github.com/norma-core/normfs
+license: MIT
+dependencies:
+  idf: ">=5.3"

@@ -1,0 +1,10 @@
+[package]
+name = "mesh-client"
+version = "0.1.0"
+edition = "2024"
+
+# The real ncmesh as the other side. PC only.
+[dependencies]
+ncmesh = "=0.3.1"
+tokio = { version = "1", features = ["full"] }
+env_logger = "0.11"

@@ -1,0 +1,12 @@
+[package]
+name = "store-checker"
+version = "0.1.0"
+edition = "2024"
+
+# The real NormFS crates, to check store files and keys. PC only.
+[dependencies]
+normfs-crypto = "=0.7.10"
+normfs-store = "=0.7.10"
+normfs-types = "=0.7.10"
+uintn = "=0.7.10"
+bytes = "1"
